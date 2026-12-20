@@ -1,10 +1,10 @@
 /**
- * Alpine.js root controller for Glasgow Commuter & Family Layout AI Property Ranker (REF-05, REF-06, SIMP-05 & Phase 3).
+ * Alpine.js root controller for Scotland Properties AI Ranker (REF-05, REF-06, SIMP-05 & Phase 3).
  */
 window.propertyAgentApp = function propertyAgentApp() {
     const State = window.PropertyAgentState;
     const Api = window.PropertyAgentApi;
-    const MapEngine = window.GlasgowTransitMap;
+    const MapEngine = window.ScotlandTransitMap;
     const initialPanes = State.loadPersistedPaneState();
     const initialFilters = State.loadPersistedFilters();
 
@@ -49,8 +49,16 @@ window.propertyAgentApp = function propertyAgentApp() {
         scrapeStatus: '',
         reanalyzing: false,
         scrapeBannerDismissed: false,
+        scrapeBannerCompact: true,
         scrapePollTimer: null,
         pollingInFlight: false,
+        _lastSseEventAt: 0,
+        _visibilityHandler: null,
+        _onlineHandler: null,
+        sseWatchdogTimer: null,
+        searchInputMode: 'instant',
+        pricePresetOptions: [250000, 300000, 350000, 450000, 600000],
+        bedPresetOptions: [2, 3, 4, 5],
         scrapeJob: State.createDefaultScrapeJob(),
         queueStats: State.createDefaultQueueStats(),
         scrapeJobs: State.createDefaultScrapeJobsSnapshot(),
@@ -115,10 +123,13 @@ window.propertyAgentApp = function propertyAgentApp() {
         chatHints: [
             'Summarise my current filters',
             'Why is property #1 marked with off-street parking?',
+            'Switch to Quiet Life mode: detached, cottages or farmhouses with 1+ acre within 15 miles of FK8',
             'What is the average price of detached homes in Bearsden?',
-            'Show recent error logs',
-            'Fetch latest listings from Rightmove for Glasgow Central'
+            'Show recent error logs'
         ],
+        postcodeCheckLoading: false,
+        postcodeCheckLabel: '',
+        postcodeCheckError: '',
 
         // Phase 3 UI & Domain State (FEAT-01 .. FEAT-07)
         darkMode: State.loadPersistedTheme() === 'dark',
@@ -160,6 +171,35 @@ window.propertyAgentApp = function propertyAgentApp() {
         showCompareModal: false,
         showModalVisionLog: false,
         showModalDescription: true,
+        modalTab: 'overview',
+        modalInitialViewingStatus: 'NONE',
+        modalInitialViewingNotes: '',
+        modalUnsavedPrompt: false,
+        _modalTouchStartX: 0,
+        _modalTouchStartY: 0,
+        openCardMenuId: null,
+        showMapLegend: false,
+        showBackToTop: false,
+        focusedCardIndex: -1,
+        showShortcutsModal: false,
+        lightboxOpen: false,
+        lightboxImages: [],
+        lightboxIndex: 0,
+        lightboxTitle: '',
+        lightboxScale: 1,
+        lightboxPanX: 0,
+        lightboxPanY: 0,
+        _lbTouchStartX: 0,
+        _lbTouchStartY: 0,
+        _lbPinchDist: 0,
+        _lbPinchBaseScale: 1,
+        _lbDragging: false,
+        _lbMouseDragging: false,
+        _lbDragStartX: 0,
+        _lbDragStartY: 0,
+        _lbLastTapMs: 0,
+        _scrollListenerBound: false,
+        _scrollHandler: null,
         hasRankedOnce: false,
         modalViewingStatus: 'NONE',
         modalViewingNotes: '',
@@ -194,6 +234,18 @@ window.propertyAgentApp = function propertyAgentApp() {
         _filteredSortCache: null,
         _modalPhotosCache: null,
         _activeFilterChipsCache: null,
+        cardPhotoIndexById: {},
+        swipeHintDismissed: (function () {
+            try {
+                return window.localStorage && (
+                    window.localStorage.getItem('scotland_properties_swipe_hint_seen_v1') === '1'
+                    || window.localStorage.getItem('glasgow_property_swipe_hint_seen_v1') === '1'
+                );
+            } catch (e) {
+                return false;
+            }
+        })(),
+        _cardPointerState: { id: null, startX: 0, startY: 0, moved: false },
 
         safeExternalUrl(url) {
             if (typeof url !== 'string') return '#';
@@ -214,6 +266,10 @@ window.propertyAgentApp = function propertyAgentApp() {
             copy.maxSecondCommuteMins = clampInt(copy.maxSecondCommuteMins, 45, 5, 240);
             copy.depositPct = clampInt(copy.depositPct, 15, 0, 100);
             copy.maxUpfrontCashGbp = clampInt(copy.maxUpfrontCashGbp, 0, 0, 10000000);
+            copy.searchMode = copy.searchMode === 'RURAL_QUIET' ? 'RURAL_QUIET' : 'COMMUTER';
+            copy.minPlotAcres = clampNum(copy.minPlotAcres, 0, 0, 500);
+            copy.requireSubstantialLand = !!copy.requireSubstantialLand;
+            copy.requireGated = !!copy.requireGated;
             if (copy.offersOverPremiumPct !== null && copy.offersOverPremiumPct !== undefined && copy.offersOverPremiumPct !== '') {
                 copy.offersOverPremiumPct = clampInt(copy.offersOverPremiumPct, 0, -20, 50);
             } else {
@@ -225,16 +281,248 @@ window.propertyAgentApp = function propertyAgentApp() {
             return copy;
         },
 
+        isRuralMode() {
+            return !!(this.filters && this.filters.searchMode === 'RURAL_QUIET');
+        },
+
+        sameTypeSet(a, b) {
+            const norm = (arr) => (Array.isArray(arr) ? arr.map(x => String(x).toLowerCase()).sort().join(',') : '');
+            return norm(a) === norm(b);
+        },
+
+        sameCriteriaSet(a, b) {
+            const norm = (arr) => (Array.isArray(arr)
+                ? arr.map(x => `${String(x?.rule || '').trim().toLowerCase()}|${String(x?.priority || 'HIGH').toUpperCase()}`).join(';')
+                : '');
+            return norm(a) === norm(b);
+        },
+
+        async switchSearchMode(targetMode) {
+            const prevMode = (this.filters.searchMode || 'COMMUTER') === 'RURAL_QUIET' ? 'RURAL_QUIET' : 'COMMUTER';
+            const nextMode = targetMode === 'RURAL_QUIET' ? 'RURAL_QUIET' : 'COMMUTER';
+            if (prevMode === nextMode) {
+                return;
+            }
+            State.saveModeProfile(prevMode, {
+                propertyTypes: this.filters.propertyTypes,
+                dynamicCriteria: this.filters.dynamicCriteria,
+                centerLocation: this.filters.centerLocation,
+                radiusMiles: this.filters.radiusMiles,
+                minPlotAcres: prevMode === 'RURAL_QUIET' ? Number(this.filters.minPlotAcres || 0) : 0,
+                requireSubstantialLand: prevMode === 'RURAL_QUIET' ? !!this.filters.requireSubstantialLand : false,
+                requireGated: prevMode === 'RURAL_QUIET' ? !!this.filters.requireGated : false
+            });
+            this.filters.searchMode = nextMode;
+            this.filters.bypassHardFilters = false;
+            this.postcodeCheckLabel = '';
+            this.postcodeCheckError = '';
+            const savedProfile = State.loadModeProfile(nextMode);
+            if (nextMode === 'RURAL_QUIET') {
+                if (savedProfile && savedProfile.centerLocation) {
+                    this.filters.centerLocation = savedProfile.centerLocation;
+                }
+                if (savedProfile && savedProfile.radiusMiles !== null) {
+                    this.filters.radiusMiles = savedProfile.radiusMiles;
+                }
+                this.filters.propertyTypes = (savedProfile && Array.isArray(savedProfile.propertyTypes) && savedProfile.propertyTypes.length > 0)
+                    ? [...savedProfile.propertyTypes]
+                    : [...State.RURAL_DEFAULT_PROPERTY_TYPES];
+                this.filters.dynamicCriteria = (savedProfile && Array.isArray(savedProfile.dynamicCriteria))
+                    ? savedProfile.dynamicCriteria.map(c => ({ ...c }))
+                    : State.createRuralCriteria();
+                this.filters.minPlotAcres = savedProfile ? Number(savedProfile.minPlotAcres || 0) : 0;
+                this.filters.requireSubstantialLand = savedProfile ? !!savedProfile.requireSubstantialLand : false;
+                this.filters.requireGated = savedProfile ? !!savedProfile.requireGated : false;
+                this.showTransitSection = false;
+                this.showSecondCommuter = false;
+            } else {
+                if (savedProfile && savedProfile.centerLocation) {
+                    this.filters.centerLocation = savedProfile.centerLocation;
+                } else if (/^[A-Za-z]{1,2}\d/.test(String(this.filters.centerLocation || '').trim())) {
+                    this.filters.centerLocation = 'Glasgow Central';
+                }
+                if (savedProfile && savedProfile.radiusMiles !== null) {
+                    this.filters.radiusMiles = savedProfile.radiusMiles;
+                }
+                this.filters.propertyTypes = (savedProfile && Array.isArray(savedProfile.propertyTypes) && savedProfile.propertyTypes.length > 0)
+                    ? [...savedProfile.propertyTypes]
+                    : [...State.COMMUTER_DEFAULT_PROPERTY_TYPES];
+                const rawCriteria = (savedProfile && Array.isArray(savedProfile.dynamicCriteria))
+                    ? savedProfile.dynamicCriteria.map(c => ({ ...c }))
+                    : State.createInitialCriteria();
+                this.filters.dynamicCriteria = State.stripLeakedRuralPresetCriteria(rawCriteria).criteria;
+                this.filters.minPlotAcres = 0;
+                this.filters.requireSubstantialLand = false;
+                this.filters.requireGated = false;
+                this.showTransitSection = true;
+            }
+            State.saveModeProfile(nextMode, {
+                propertyTypes: this.filters.propertyTypes,
+                dynamicCriteria: this.filters.dynamicCriteria,
+                centerLocation: this.filters.centerLocation,
+                radiusMiles: this.filters.radiusMiles,
+                minPlotAcres: nextMode === 'RURAL_QUIET' ? Number(this.filters.minPlotAcres || 0) : 0,
+                requireSubstantialLand: nextMode === 'RURAL_QUIET' ? !!this.filters.requireSubstantialLand : false,
+                requireGated: nextMode === 'RURAL_QUIET' ? !!this.filters.requireGated : false
+            });
+            State.savePersistedPaneState({
+                sidebarCollapsed: this.sidebarCollapsed,
+                showCriteriaPane: this.showCriteriaPane,
+                showSuggestedChips: this.showSuggestedChips,
+                showScottishFinance: this.showScottishFinance,
+                showTransitSection: this.showTransitSection,
+                showScrapeSection: this.showScrapeSection,
+                compactCards: this.compactCards
+            });
+            await this.loadSuggestions();
+            this.runRanker();
+        },
+
+        applyRuralPresets() {
+            this.filters.searchMode = 'RURAL_QUIET';
+            this.filters.propertyTypes = [...State.RURAL_DEFAULT_PROPERTY_TYPES];
+            this.filters.dynamicCriteria = State.createRuralCriteria();
+            this.filters.requireSubstantialLand = true;
+            this.filters.bypassHardFilters = false;
+            this.showTransitSection = false;
+            this.showSecondCommuter = false;
+            State.saveModeProfile('RURAL_QUIET', {
+                propertyTypes: this.filters.propertyTypes,
+                dynamicCriteria: this.filters.dynamicCriteria,
+                centerLocation: this.filters.centerLocation,
+                radiusMiles: this.filters.radiusMiles,
+                minPlotAcres: Number(this.filters.minPlotAcres || 0),
+                requireSubstantialLand: !!this.filters.requireSubstantialLand,
+                requireGated: !!this.filters.requireGated
+            });
+            this.loadSuggestions().catch(() => {});
+            this.runRanker();
+            this.showToast('🌿 Applied Quiet Life & Country presets');
+        },
+
+        applyCommuterPresets() {
+            this.filters.searchMode = 'COMMUTER';
+            this.filters.propertyTypes = [...State.COMMUTER_DEFAULT_PROPERTY_TYPES];
+            this.filters.dynamicCriteria = State.createInitialCriteria();
+            this.filters.minPlotAcres = 0;
+            this.filters.requireSubstantialLand = false;
+            this.filters.requireGated = false;
+            this.filters.bypassHardFilters = false;
+            this.showTransitSection = true;
+            State.saveModeProfile('COMMUTER', {
+                propertyTypes: this.filters.propertyTypes,
+                dynamicCriteria: this.filters.dynamicCriteria,
+                centerLocation: this.filters.centerLocation,
+                radiusMiles: this.filters.radiusMiles
+            });
+            this.loadSuggestions().catch(() => {});
+            this.runRanker();
+            this.showToast('🚆 Applied Commuter & Family presets');
+        },
+
+        async verifyPostcode() {
+            const raw = (this.filters && this.filters.centerLocation ? String(this.filters.centerLocation) : '').trim();
+            this.postcodeCheckLabel = '';
+            this.postcodeCheckError = '';
+            if (!raw) {
+                this.postcodeCheckError = 'Enter a Scottish postcode or place name first.';
+                return;
+            }
+            this.postcodeCheckLoading = true;
+            try {
+                const res = await Api.geocodePostcode(raw, true);
+                const loc = res.normalizedPostcode || raw.toUpperCase();
+                const dist = res.adminDistrict ? (' • ' + res.adminDistrict) : '';
+                this.postcodeCheckLabel = '✓ ' + loc + dist + ' (Scotland)';
+                this.filters.centerLocation = loc;
+                this.triggerRanker(50);
+            } catch (e) {
+                this.postcodeCheckError = e.message || 'Could not resolve Scottish postcode.';
+            } finally {
+                this.postcodeCheckLoading = false;
+            }
+        },
+
+        onCenterLocationCommit() {
+            if (this.isMyJobRunning()) return;
+            const raw = (this.filters && this.filters.centerLocation ? String(this.filters.centerLocation) : '').trim();
+            if (this.isRuralMode() && /^[A-Za-z]{1,2}\d[A-Za-z\d]?(?:\s*\d[A-Za-z]{2})?$/.test(raw)) {
+                this.verifyPostcode();
+                return;
+            }
+            this.runRanker();
+        },
+
+        propertyTypeLabel(type) {
+            switch (type) {
+                case 'Detached': return '🏡 Detached';
+                case 'Cottage': return '🏚️ Cottage';
+                case 'Farmhouse': return '🚜 Farmhouse';
+                case 'Bungalow': return '🏠 Bungalow';
+                case 'Semi-Detached': return '🏘️ Semi-Detached';
+                case 'Terraced': return '🧱 Terraced';
+                case 'Flat': return '🏢 Flat';
+                default: return type;
+            }
+        },
+
+        selectPropertyTypePreset(preset) {
+            if (preset === 'RURAL') {
+                this.filters.propertyTypes = [...State.RURAL_DEFAULT_PROPERTY_TYPES];
+            } else if (preset === 'HOUSES') {
+                this.filters.propertyTypes = ['Detached', 'Cottage', 'Farmhouse', 'Bungalow', 'Semi-Detached', 'Terraced'];
+            } else {
+                this.filters.propertyTypes = [...this.allPropertyTypes];
+            }
+            this.triggerRanker(60);
+        },
+
+        isAreaUncovered() {
+            return !!(this.filters
+                && (this.filters.centerLocation || '').trim()
+                && !this.scrapeJob?.running
+                && !this.coverageStatus?.covered
+                && !this.isMyJobQueued()
+                && !this.radiusExceedsUserCap());
+        },
+
+        hasRuralHighlights(prop) {
+            if (!prop) return false;
+            return this.isRuralMode()
+                || Boolean(prop.estimatedPlotAcres)
+                || Boolean(prop.gatedProperty)
+                || Boolean(prop.metadata?.hasOutbuildingsOrLandUse)
+                || Boolean(prop.metadata?.hasWoodStoveOrAga)
+                || (prop.landSizeCategory && !String(prop.landSizeCategory).toLowerCase().includes('standard') && !String(prop.landSizeCategory).toLowerCase().includes('communal'));
+        },
+
+        isGenericCatchment(prop) {
+            const name = prop?.schoolAndArea?.nonDenomSecondary || '';
+            return !name || name.toLowerCase().includes('local authority catchment');
+        },
+
         handleEscapeKey() {
-            if (this.showAdminPage) {
+            if (this.lightboxOpen) {
+                this.closeLightbox();
+            } else if (this.showShortcutsModal) {
+                this.showShortcutsModal = false;
+            } else if (this.mobileFiltersOpen) {
+                this.mobileFiltersOpen = false;
+            } else if (this.showAdminPage) {
                 this.closeAdminPage();
             } else if (this.showCompareModal) {
                 this.showCompareModal = false;
             } else if (this.selectedProperty !== null) {
-                this.selectedProperty = null;
+                this.requestClosePropertyModal();
             } else if (this.chatOpen) {
                 this.chatOpen = false;
+            } else if (this.openCardMenuId) {
+                this.openCardMenuId = null;
             }
+        },
+
+        scrollToTop() {
+            window.scrollTo({ top: 0, behavior: 'smooth' });
         },
 
         cleanupResources() {
@@ -254,6 +542,11 @@ window.propertyAgentApp = function propertyAgentApp() {
                 clearTimeout(this.embedPollTimer);
                 this.embedPollTimer = null;
             }
+            if (this._scrollListenerBound && this._scrollHandler) {
+                window.removeEventListener('scroll', this._scrollHandler);
+                this._scrollListenerBound = false;
+                this._scrollHandler = null;
+            }
             if (this.suggestionDebounceTimer) {
                 clearTimeout(this.suggestionDebounceTimer);
                 this.suggestionDebounceTimer = null;
@@ -265,6 +558,18 @@ window.propertyAgentApp = function propertyAgentApp() {
             if (this.sseReconnectTimer) {
                 clearTimeout(this.sseReconnectTimer);
                 this.sseReconnectTimer = null;
+            }
+            if (this.sseWatchdogTimer) {
+                clearInterval(this.sseWatchdogTimer);
+                this.sseWatchdogTimer = null;
+            }
+            if (this._visibilityHandler) {
+                document.removeEventListener('visibilitychange', this._visibilityHandler);
+                this._visibilityHandler = null;
+            }
+            if (this._onlineHandler) {
+                window.removeEventListener('online', this._onlineHandler);
+                this._onlineHandler = null;
             }
             if (this._bodyOverflowBeforeModal !== null && document.body) {
                 document.body.style.overflow = this._bodyOverflowBeforeModal;
@@ -293,6 +598,17 @@ window.propertyAgentApp = function propertyAgentApp() {
 
         async initApp() {
             this.applyTheme(this.darkMode);
+            if (!this._scrollListenerBound) {
+                this._scrollListenerBound = true;
+                this._scrollHandler = () => {
+                    const y = window.scrollY || document.documentElement.scrollTop || 0;
+                    const next = y > 520;
+                    if (this.showBackToTop !== next) {
+                        this.showBackToTop = next;
+                    }
+                };
+                window.addEventListener('scroll', this._scrollHandler, { passive: true });
+            }
             if (!this.pagehideBound) {
                 this.pagehideBound = true;
                 window.addEventListener('pagehide', () => this.cleanupResources());
@@ -301,12 +617,28 @@ window.propertyAgentApp = function propertyAgentApp() {
                 this.pageshowBound = true;
                 window.addEventListener('pageshow', (e) => {
                     if (e && e.persisted) {
-                        this.loadScrapeStatus(true);
-                        this.initSse();
+                        this.refreshLiveStateOnWake();
                         this.refreshMap(false);
                     }
                 });
             }
+            if (!this._visibilityHandler) {
+                this._visibilityHandler = () => {
+                    if (document.visibilityState === 'visible' && !this.authRequired) {
+                        this.refreshLiveStateOnWake();
+                    }
+                };
+                document.addEventListener('visibilitychange', this._visibilityHandler);
+            }
+            if (!this._onlineHandler) {
+                this._onlineHandler = () => {
+                    if (!this.authRequired) {
+                        this.refreshLiveStateOnWake();
+                    }
+                };
+                window.addEventListener('online', this._onlineHandler);
+            }
+            this.startSseWatchdog();
             if (!this.modalWatchersBound && typeof this.$watch === 'function') {
                 this.modalWatchersBound = true;
                 const syncModalUiState = (isOpen, wasOpen) => {
@@ -318,7 +650,7 @@ window.propertyAgentApp = function propertyAgentApp() {
                             this._bodyOverflowBeforeModal = document.body.style.overflow || '';
                             document.body.style.overflow = 'hidden';
                         }
-                    } else if (!isOpen && !this.selectedProperty && !this.showCompareModal && !this.showAdminPage) {
+                        } else if (!isOpen && !this.selectedProperty && !this.showCompareModal && !this.showAdminPage && !this.showShortcutsModal && !this.lightboxOpen) {
                         if (this._bodyOverflowBeforeModal !== null && document.body) {
                             document.body.style.overflow = this._bodyOverflowBeforeModal;
                             this._bodyOverflowBeforeModal = null;
@@ -330,9 +662,27 @@ window.propertyAgentApp = function propertyAgentApp() {
                         }
                     }
                 };
-                this.$watch('selectedProperty', (val, oldVal) => syncModalUiState(!!val, !!oldVal));
-                this.$watch('showCompareModal', (val, oldVal) => syncModalUiState(!!val, !!oldVal));
-                this.$watch('showAdminPage', (val, oldVal) => syncModalUiState(!!val, !!oldVal));
+                const focusActiveDialog = (isOpen) => {
+                    if (!isOpen) return;
+                    this.$nextTick(() => {
+                        const dialogs = document.querySelectorAll('[role="dialog"]');
+                        for (let i = dialogs.length - 1; i >= 0; i--) {
+                            const dlg = dialogs[i];
+                            if (dlg && dlg.offsetParent !== null) {
+                                const box = dlg.querySelector('div[tabindex="-1"]') || dlg;
+                                if (box && typeof box.focus === 'function') {
+                                    try { box.focus({ preventScroll: true }); } catch (e) {}
+                                }
+                                break;
+                            }
+                        }
+                    });
+                };
+                this.$watch('selectedProperty', (val, oldVal) => { syncModalUiState(!!val, !!oldVal); if (val && !oldVal) focusActiveDialog(true); });
+                this.$watch('showCompareModal', (val, oldVal) => { syncModalUiState(!!val, !!oldVal); focusActiveDialog(!!val && !oldVal); });
+                this.$watch('showAdminPage', (val, oldVal) => { syncModalUiState(!!val, !!oldVal); focusActiveDialog(!!val && !oldVal); });
+                this.$watch('showShortcutsModal', (val, oldVal) => { syncModalUiState(!!val, !!oldVal); focusActiveDialog(!!val && !oldVal); });
+                this.$watch('lightboxOpen', (val, oldVal) => { syncModalUiState(!!val, !!oldVal); focusActiveDialog(!!val && !oldVal); });
             }
             try {
                 const authStatus = await Api.getAuthStatus();
@@ -357,13 +707,22 @@ window.propertyAgentApp = function propertyAgentApp() {
             this.showTransitSection = userPanes.showTransitSection;
             this.showScrapeSection = userPanes.showScrapeSection;
             this.filters = State.loadPersistedFilters();
+            let healedLocalCriteria = false;
+            if ((this.filters.searchMode || 'COMMUTER') !== 'RURAL_QUIET') {
+                const healed = State.stripLeakedRuralPresetCriteria(this.filters.dynamicCriteria);
+                if (healed.changed) {
+                    this.filters.dynamicCriteria = healed.criteria;
+                    State.savePersistedFilters(this.filters);
+                    healedLocalCriteria = true;
+                }
+            }
             this.pageSize = State.loadPersistedPageSize();
             this.chatMessages = State.loadPersistedChatMessages();
             this.chatShowDetails = State.loadPersistedChatShowDetails();
             await this.loadScrapeStatus(true);
             this.initSse();
+            await this.loadPreferences();
             await Promise.all([
-                this.loadPreferences(),
                 this.loadSavedStations(),
                 this.loadLlmStatus(),
                 this.loadStations(),
@@ -377,7 +736,7 @@ window.propertyAgentApp = function propertyAgentApp() {
             if (this.embeddingInProgress) {
                 this.startEmbeddingPoll();
             }
-            this.skipNextPrefSave = true;
+            this.skipNextPrefSave = !healedLocalCriteria;
             await this.runRanker();
             await this.loadLogs();
             try {
@@ -433,20 +792,61 @@ window.propertyAgentApp = function propertyAgentApp() {
         async loadPreferences() {
             try {
                 const prefs = await Api.getPreferences();
+                let healedServerCriteria = false;
                 if (prefs && (prefs.customized || prefs.centerLocation)) {
-                    const shouldApply = Boolean(prefs.customized) || !window.localStorage || !window.localStorage.getItem('glasgow_property_filters_v1');
+                    if (Array.isArray(prefs.commuterCriteria) && prefs.commuterCriteria.length > 0) {
+                        const existingCommuter = State.loadModeProfile('COMMUTER');
+                        const cleanedCommuter = State.stripLeakedRuralPresetCriteria(prefs.commuterCriteria);
+                        State.saveModeProfile('COMMUTER', {
+                            propertyTypes: existingCommuter?.propertyTypes || State.COMMUTER_DEFAULT_PROPERTY_TYPES,
+                            dynamicCriteria: cleanedCommuter.criteria
+                        });
+                        if (cleanedCommuter.changed) {
+                            healedServerCriteria = true;
+                        }
+                    }
+                    if (Array.isArray(prefs.ruralCriteria) && prefs.ruralCriteria.length > 0) {
+                        const existingRural = State.loadModeProfile('RURAL_QUIET');
+                        State.saveModeProfile('RURAL_QUIET', {
+                            propertyTypes: existingRural?.propertyTypes || State.RURAL_DEFAULT_PROPERTY_TYPES,
+                            dynamicCriteria: prefs.ruralCriteria
+                        });
+                    }
+                    const shouldApply = Boolean(prefs.customized) || !window.localStorage || (
+                        !window.localStorage.getItem('scotland_properties_filters_v1')
+                        && !window.localStorage.getItem('glasgow_property_filters_v1')
+                    );
                     if (shouldApply) {
                         this.filters = State.applyServerPreferencesToFilters(this.filters, prefs);
                         this.offersOverSelectValue = (this.filters.offersOverPremiumPct !== null && this.filters.offersOverPremiumPct !== undefined)
                             ? String(this.filters.offersOverPremiumPct)
                             : 'AUTO';
                         this.showSecondCommuter = Boolean(this.filters.secondCenterLocation && String(this.filters.secondCenterLocation).trim());
+                        if (this.filters.searchMode === 'RURAL_QUIET') {
+                            this.showTransitSection = false;
+                        }
                     }
                     if (prefs.customized && (prefs.theme === 'dark' || prefs.theme === 'light')) {
                         this.darkMode = prefs.theme === 'dark';
                         this.applyTheme(this.darkMode);
                         State.savePersistedTheme(prefs.theme);
                     }
+                }
+                if ((this.filters.searchMode || 'COMMUTER') !== 'RURAL_QUIET') {
+                    const healed = State.stripLeakedRuralPresetCriteria(this.filters.dynamicCriteria);
+                    if (healed.changed) {
+                        this.filters.dynamicCriteria = healed.criteria;
+                        State.savePersistedFilters(this.filters);
+                        State.saveModeProfile('COMMUTER', {
+                            propertyTypes: this.filters.propertyTypes,
+                            dynamicCriteria: this.filters.dynamicCriteria
+                        });
+                        healedServerCriteria = true;
+                    }
+                }
+                this.preferencesLoaded = true;
+                if (healedServerCriteria) {
+                    this.schedulePreferencesSave(300);
                 }
             } catch (e) {
             } finally {
@@ -456,6 +856,16 @@ window.propertyAgentApp = function propertyAgentApp() {
 
         buildPreferencesPayload() {
             const f = this.buildSanitizedFilters();
+            const isRural = (f.searchMode || 'COMMUTER') === 'RURAL_QUIET';
+            const savedCommuter = State.loadModeProfile('COMMUTER');
+            const savedRural = State.loadModeProfile('RURAL_QUIET');
+            const activeCriteria = Array.isArray(f.dynamicCriteria) ? f.dynamicCriteria : [];
+            const commuterCriteria = isRural
+                ? (savedCommuter && Array.isArray(savedCommuter.dynamicCriteria) ? savedCommuter.dynamicCriteria : State.createInitialCriteria())
+                : activeCriteria;
+            const ruralCriteria = isRural
+                ? activeCriteria
+                : (savedRural && Array.isArray(savedRural.dynamicCriteria) ? savedRural.dynamicCriteria : State.createRuralCriteria());
             return {
                 centerLocation: f.centerLocation,
                 radiusMiles: f.radiusMiles,
@@ -476,8 +886,14 @@ window.propertyAgentApp = function propertyAgentApp() {
                 firstTimeBuyer: !!f.firstTimeBuyer,
                 additionalDwelling: !!f.additionalDwelling,
                 maxUpfrontCashGbp: f.maxUpfrontCashGbp,
-                dynamicCriteria: Array.isArray(f.dynamicCriteria) ? f.dynamicCriteria : [],
-                theme: this.darkMode ? 'dark' : 'light'
+                dynamicCriteria: activeCriteria,
+                commuterCriteria: commuterCriteria,
+                ruralCriteria: ruralCriteria,
+                theme: this.darkMode ? 'dark' : 'light',
+                searchMode: f.searchMode || 'COMMUTER',
+                minPlotAcres: Number(f.minPlotAcres || 0),
+                requireSubstantialLand: !!f.requireSubstantialLand,
+                requireGated: !!f.requireGated
             };
         },
 
@@ -907,7 +1323,7 @@ window.propertyAgentApp = function propertyAgentApp() {
                 reasons.push('Min Beds (' + minBeds + ' < scraped ' + this.scrapeJob.lastScrapedMinBedrooms + ')');
             }
             const scrapedTypes = (this.scrapeJob.lastScrapedPropertyTypes || []).map(t => t.toLowerCase());
-            if (scrapedTypes.length > 0 && scrapedTypes.length < 5) {
+            if (scrapedTypes.length > 0 && scrapedTypes.length < this.allPropertyTypes.length) {
                 const missingTypes = (this.filters.propertyTypes || []).filter(t => !scrapedTypes.includes(t.toLowerCase()));
                 if (missingTypes.length > 0) {
                     reasons.push('Types (' + missingTypes.join(', ') + ' excluded in last scrape)');
@@ -917,18 +1333,136 @@ window.propertyAgentApp = function propertyAgentApp() {
             return 'Live sliders exceed last portal scrape scope: ' + reasons.join(' • ') + '.';
         },
 
+        toggleScrapeBannerCompact() {
+            this.scrapeBannerCompact = !this.scrapeBannerCompact;
+        },
+
+        formatDuration(rawSeconds) {
+            const total = Math.max(0, Math.floor(Number(rawSeconds) || 0));
+            if (total < 60) return total + 's';
+            const hrs = Math.floor(total / 3600);
+            const mins = Math.floor((total % 3600) / 60);
+            const secs = total % 60;
+            if (hrs > 0) {
+                return hrs + 'h ' + String(mins).padStart(2, '0') + 'm';
+            }
+            return mins + 'm ' + String(secs).padStart(2, '0') + 's';
+        },
+
+        isScrapePhase2() {
+            const job = this.scrapeJob;
+            if (!job || !job.running) return false;
+            if (job.jobType === 'REANALYZE_LLM') return true;
+            const corridor = String(job.currentCorridor || '');
+            const step = String(job.currentStep || '');
+            return corridor.startsWith('Queue ') || step.includes('Phase 2') || Boolean(job.currentListingId);
+        },
+
+        scrapePhaseLabel() {
+            const job = this.scrapeJob;
+            if (!job) return '';
+            if (!job.running) {
+                if (job.state === 'COMPLETED') return 'Completed';
+                if (job.state === 'FAILED') return 'Failed';
+                if (job.state === 'CANCELLED') return 'Cancelled';
+                return 'Idle';
+            }
+            const jobType = String(job.jobType || '');
+            if (jobType === 'REANALYZE_LLM') return '🧠 LLM Re-Scan';
+            if (jobType === 'STARTUP_UPGRADE' || jobType === 'METADATA_RECONCILE' || jobType.startsWith('MAINTENANCE')) {
+                return '⚙️ Maintenance';
+            }
+            return this.isScrapePhase2() ? '🤖 Phase 2 • AI Vision' : '📡 Phase 1 • Discovery';
+        },
+
+        scrapeCleanCorridorName() {
+            const job = this.scrapeJob;
+            if (!job || !job.currentCorridor) return '';
+            let name = String(job.currentCorridor)
+                .replace(/^Queue\s+\d+\/\d+\s*[•·-]?\s*/i, '')
+                .replace(/\s*\(\d+\/\d+\s*[•·]\s*page\s+[^)]+\)\s*$/i, '')
+                .trim();
+            if (!name || name === 'Initializing...' || name === 'Local PostgreSQL Re-Scan' || name.startsWith('DB Property ')) {
+                return '';
+            }
+            const target = String(job.targetCenter || '').trim().toLowerCase();
+            if (target && name.toLowerCase() === target) {
+                return '';
+            }
+            return name;
+        },
+
+        scrapeBatchCounterLabel() {
+            const job = this.scrapeJob;
+            if (!job) return '';
+            const done = Math.max(Number(job.corridorsCompleted || 0), Number(job.newlyIndexedCount || 0));
+            const total = Number(job.corridorsTotal || 0);
+            if (job.jobType === 'REANALYZE_LLM' && total > 0) {
+                return `${Math.min(done, total)} / ${total} homes`;
+            }
+            if (this.isScrapePhase2() && total > 0) {
+                return `${Math.min(done, total)} / ${total} queued`;
+            }
+            if ((job.currentPage || 0) > 0) {
+                return 'Page ' + job.currentPage + (job.currentCorridorMaxPages > 0 ? ('/' + job.currentCorridorMaxPages) : '');
+            }
+            if (total > 0) {
+                return `${Math.min(Number(job.corridorsCompleted || 0), total)} / ${total} batches`;
+            }
+            return 'Starting...';
+        },
+
         scrapeProgressPercent() {
-            if (!this.scrapeJob || !this.scrapeJob.running) return 100;
-            if (this.scrapeJob.currentImageTotal > 0) {
-                return Math.max(6, Math.min(98, Math.round((this.scrapeJob.currentImageIndex / this.scrapeJob.currentImageTotal) * 100)));
+            const job = this.scrapeJob;
+            if (!job || !job.running) {
+                if (job && job.state === 'COMPLETED') return 100;
+                const total = Math.max(1, Number(job?.corridorsTotal || 1));
+                const done = Number(job?.corridorsCompleted || 0);
+                return Math.min(99, Math.max(0, Math.round((done / total) * 100)));
             }
-            if (this.scrapeJob.currentCorridorMaxPages > 0 && this.scrapeJob.currentPage > 0) {
-                return Math.max(8, Math.min(95, Math.round((this.scrapeJob.currentPage / this.scrapeJob.currentCorridorMaxPages) * 100)));
+            const total = Number(job.corridorsTotal || 0);
+            if (this.isScrapePhase2() && total > 0) {
+                const done = Math.max(Number(job.corridorsCompleted || 0), Number(job.newlyIndexedCount || 0));
+                const subFrac = (job.currentImageTotal > 0 && job.currentImageIndex > 0)
+                    ? Math.min(0.95, job.currentImageIndex / job.currentImageTotal)
+                    : 0;
+                const pct = Math.round(((done + subFrac) / total) * 100);
+                return Math.max(3, Math.min(99, pct));
             }
-            if (this.scrapeJob.corridorsTotal > 0) {
-                return Math.max(8, Math.min(95, Math.round((this.scrapeJob.corridorsCompleted / this.scrapeJob.corridorsTotal) * 100)));
+            if (job.currentCorridorMaxPages > 0 && job.currentPage > 0) {
+                return Math.max(5, Math.min(95, Math.round((job.currentPage / job.currentCorridorMaxPages) * 100)));
             }
-            return 15;
+            if (total > 0) {
+                return Math.max(5, Math.min(95, Math.round(((job.corridorsCompleted || 0) / total) * 100)));
+            }
+            return 10;
+        },
+
+        scrapeImageProgressPercent() {
+            const job = this.scrapeJob;
+            if (!job || !(job.currentImageTotal > 0)) return 0;
+            return Math.max(0, Math.min(100, Math.round(((job.currentImageIndex || 0) / job.currentImageTotal) * 100)));
+        },
+
+        scrapeRateAndEtaText() {
+            const job = this.scrapeJob;
+            if (!job || !job.running) return '';
+            const elapsed = Number(job.elapsedSeconds || 0);
+            if (elapsed < 8) return '';
+            const total = Number(job.corridorsTotal || 0);
+            if (this.isScrapePhase2() && total > 0) {
+                const done = Math.max(Number(job.corridorsCompleted || 0), Number(job.newlyIndexedCount || 0));
+                if (done >= 2 && total > done) {
+                    const perMin = (done / elapsed) * 60;
+                    const etaSec = Math.round(((total - done) / done) * elapsed);
+                    const rateStr = perMin >= 10 ? String(Math.round(perMin)) : perMin.toFixed(1);
+                    return `${rateStr}/min • ~${this.formatDuration(etaSec)} left`;
+                }
+            } else if ((job.currentPage || 0) >= 2 && (job.currentCorridorMaxPages || 0) > job.currentPage) {
+                const etaSec = Math.round(((job.currentCorridorMaxPages - job.currentPage) / job.currentPage) * elapsed);
+                return `~${this.formatDuration(etaSec)} left`;
+            }
+            return '';
         },
 
         async loadScrapeStatus(syncScopeIfRunning = false) {
@@ -965,6 +1499,36 @@ window.propertyAgentApp = function propertyAgentApp() {
             }
         },
 
+        startSseWatchdog() {
+            if (this.sseWatchdogTimer) return;
+            this.sseWatchdogTimer = setInterval(() => {
+                if (this.authRequired || document.visibilityState !== 'visible') return;
+                if (!(this.scrapeJob && this.scrapeJob.running)) return;
+                if (Date.now() - (this._lastSseEventAt || 0) <= 20000) return;
+                void this.loadScrapeStatus(true);
+                void this.loadScrapeJobs();
+                if (!this.sseConnected || !this.scrapeEventSource || this.scrapeEventSource.readyState === EventSource.CLOSED) {
+                    if (this.scrapeEventSource) {
+                        try { this.scrapeEventSource.close(); } catch (err) {}
+                        this.scrapeEventSource = null;
+                    }
+                    this.initSse();
+                }
+            }, 10000);
+        },
+
+        refreshLiveStateOnWake() {
+            void this.loadScrapeStatus(true);
+            void this.loadScrapeJobs();
+            if (!this.sseConnected || !this.scrapeEventSource || this.scrapeEventSource.readyState !== EventSource.OPEN) {
+                if (this.scrapeEventSource) {
+                    try { this.scrapeEventSource.close(); } catch (err) {}
+                    this.scrapeEventSource = null;
+                }
+                this.initSse();
+            }
+        },
+
         initSse() {
             if (this.sseReconnectTimer) {
                 clearTimeout(this.sseReconnectTimer);
@@ -978,10 +1542,12 @@ window.propertyAgentApp = function propertyAgentApp() {
                 const es = new EventSource('/api/properties/scrape-events');
                 es.onopen = () => {
                     this.sseConnected = true;
+                    this._lastSseEventAt = Date.now();
                     this.stopFallbackPolling();
                 };
                 es.addEventListener('status', async (e) => {
                     this.sseConnected = true;
+                    this._lastSseEventAt = Date.now();
                     this.stopFallbackPolling();
                     try {
                         const data = JSON.parse(e.data);
@@ -1021,6 +1587,7 @@ window.propertyAgentApp = function propertyAgentApp() {
                 });
                 es.addEventListener('queue', async (e) => {
                     this.sseConnected = true;
+                    this._lastSseEventAt = Date.now();
                     try {
                         const snap = JSON.parse(e.data);
                         await this.applyScrapeJobsSnapshot(snap);
@@ -1118,12 +1685,16 @@ window.propertyAgentApp = function propertyAgentApp() {
             }
         },
 
-        async openPropertyModal(prop) {
+        async openPropertyModal(prop, initialPhotoUrl = null) {
             if (!prop) return;
             const listingId = prop.listingId;
             this.selectedProperty = prop;
+            this.openCardMenuId = null;
             this.modalViewingStatus = (prop.workflow && prop.workflow.viewingStatus) ? prop.workflow.viewingStatus : 'NONE';
             this.modalViewingNotes = (prop.workflow && prop.workflow.viewingNotes) ? prop.workflow.viewingNotes : '';
+            this.modalInitialViewingStatus = this.modalViewingStatus;
+            this.modalInitialViewingNotes = this.modalViewingNotes;
+            this.modalUnsavedPrompt = false;
             this.workflowSavedMsg = '';
             this.hrStatusMsg = '';
             this.hrErrorMsg = '';
@@ -1136,13 +1707,20 @@ window.propertyAgentApp = function propertyAgentApp() {
             this.modalDetailLoading = false;
             this.modalDetailError = '';
             this.showModalVisionLog = false;
+            if (this.modalTab === 'floorplan' && this.realFloorplanUrls(prop).length === 0) {
+                this.modalTab = 'overview';
+            }
             void this.loadModalComments(listingId);
             const validPhotos = Array.isArray(prop.allImageUrls)
                 ? prop.allImageUrls.filter(u => this.isRealMediaUrl(u))
                 : [];
-            this.activeModalPhoto = validPhotos.length > 0
-                ? validPhotos[0]
-                : (this.isRealMediaUrl(prop.thumbnailUrl) ? prop.thumbnailUrl : this.placeholderImageUrl);
+            if (initialPhotoUrl && this.isRealMediaUrl(initialPhotoUrl)) {
+                this.activeModalPhoto = initialPhotoUrl;
+            } else {
+                this.activeModalPhoto = validPhotos.length > 0
+                    ? validPhotos[0]
+                    : (this.isRealMediaUrl(prop.thumbnailUrl) ? prop.thumbnailUrl : this.placeholderImageUrl);
+            }
             if (!prop._detailLoaded && (!prop.rawDescription || !prop.llmResponseLog)) {
                 this.modalDetailLoading = true;
                 try {
@@ -1194,6 +1772,180 @@ window.propertyAgentApp = function propertyAgentApp() {
 
         realMediaCount(prop) {
             return this.realPhotoCount(prop) + this.realFloorplanUrls(prop).length;
+        },
+
+        setModalTab(tab) {
+            this.modalTab = tab || 'overview';
+        },
+
+        isModalTabOverview() {
+            return (this.modalTab || 'overview') === 'overview';
+        },
+
+        isModalTabFloorplan() {
+            return this.modalTab === 'floorplan';
+        },
+
+        isModalTabCosts() {
+            return this.modalTab === 'costs';
+        },
+
+        isModalTabNotes() {
+            return this.modalTab === 'notes';
+        },
+
+        hasUnsavedModalChanges() {
+            if (!this.selectedProperty) return false;
+            const statusDirty = String(this.modalViewingStatus || 'NONE') !== String(this.modalInitialViewingStatus || 'NONE');
+            const notesDirty = String(this.modalViewingNotes || '') !== String(this.modalInitialViewingNotes || '');
+            const commentDirty = String(this.newCommentBody || '').trim().length > 0;
+            return statusDirty || notesDirty || commentDirty;
+        },
+
+        requestClosePropertyModal(force = false) {
+            if (!force && this.hasUnsavedModalChanges() && !this.modalUnsavedPrompt) {
+                this.modalUnsavedPrompt = true;
+                this.modalTab = 'notes';
+                return;
+            }
+            this.modalUnsavedPrompt = false;
+            this.selectedProperty = null;
+        },
+
+        async saveAndClosePropertyModal() {
+            if (!this.selectedProperty) return;
+            await this.saveModalWorkflow();
+            if (String(this.newCommentBody || '').trim()) {
+                await this.addModalComment();
+            }
+            this.modalUnsavedPrompt = false;
+            this.selectedProperty = null;
+        },
+
+        modalListPosition() {
+            const list = this.filteredAndSortedResults ? this.filteredAndSortedResults() : (this.results || []);
+            if (!this.selectedProperty || !list || list.length === 0) {
+                return { idx: -1, total: 0, list: [] };
+            }
+            const id = this.selectedProperty.listingId;
+            const idx = list.findIndex(p => p && p.listingId === id);
+            return { idx, total: list.length, list };
+        },
+
+        canStepModalProperty(delta) {
+            const pos = this.modalListPosition();
+            if (pos.idx < 0 || pos.total <= 1) return false;
+            const next = pos.idx + delta;
+            return next >= 0 && next < pos.total;
+        },
+
+        async stepModalProperty(delta) {
+            const pos = this.modalListPosition();
+            if (pos.idx < 0) return;
+            const next = pos.idx + delta;
+            if (next < 0 || next >= pos.total) return;
+            if (this.hasUnsavedModalChanges() && !this.modalUnsavedPrompt) {
+                this.modalUnsavedPrompt = true;
+                this.modalTab = 'notes';
+                return;
+            }
+            this.modalUnsavedPrompt = false;
+            await this.openPropertyModal(pos.list[next]);
+            if (this.$refs && this.$refs.propertyModalScroll) {
+                this.$refs.propertyModalScroll.scrollTop = 0;
+            }
+        },
+
+        onModalPhotoTouchStart(evt) {
+            const t = evt && evt.changedTouches && evt.changedTouches[0];
+            if (!t) return;
+            this._modalTouchStartX = t.clientX;
+            this._modalTouchStartY = t.clientY;
+        },
+
+        onModalPhotoTouchEnd(evt) {
+            const t = evt && evt.changedTouches && evt.changedTouches[0];
+            if (!t) return;
+            const dx = t.clientX - (this._modalTouchStartX || 0);
+            const dy = t.clientY - (this._modalTouchStartY || 0);
+            if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                this.stepModalPhoto(dx < 0 ? 1 : -1);
+            }
+        },
+
+        toggleCardMenu(listingId) {
+            if (!listingId) return;
+            this.openCardMenuId = (this.openCardMenuId === listingId) ? null : listingId;
+        },
+
+        isCardMenuOpen(listingId) {
+            return Boolean(listingId && this.openCardMenuId === listingId);
+        },
+
+        cardClass(prop, index) {
+            const parts = [];
+            if (prop && prop.workflow && prop.workflow.shortlisted) {
+                parts.push('ui-prop-card--shortlisted');
+            }
+            if (this.focusedCardIndex === index) {
+                parts.push('ui-prop-card--focused');
+            }
+            return parts.join(' ');
+        },
+
+        highlightPropertyOnMap(listingId) {
+            if (this.viewMode === 'LIST') return;
+            if (this.mapController && typeof this.mapController.highlightListing === 'function') {
+                this.mapController.highlightListing(listingId);
+            }
+        },
+
+        async sharePropertySummary(prop) {
+            if (!prop) return;
+            const cash = prop.costBreakdown && prop.costBreakdown.totalUpfrontCashGbp
+                ? ('Cash needed ~£' + Number(prop.costBreakdown.totalUpfrontCashGbp).toLocaleString())
+                : '';
+            const info = this.isRuralMode()
+                ? ((prop.distanceFromTargetMiles || 0) + ' mi from ' + (prop.targetDestination || 'Target'))
+                : ((prop.doorToTargetMins || 0) + 'm via ' + (prop.bestTransitMode || 'Transit'));
+            const url = this.safeExternalUrl(prop.rightmoveUrl);
+            const lines = [
+                (prop.title || 'Property') + ' — £' + Number(prop.priceGbp || 0).toLocaleString() + (prop.priceQualifier ? (' (' + prop.priceQualifier + ')') : ''),
+                prop.address || '',
+                'Score: ' + (prop.overallScore || 0) + '/100 • ' + info + (cash ? (' • ' + cash) : ''),
+                url !== '#' ? url : ''
+            ].filter(Boolean);
+            const text = lines.join('\n');
+
+            if (navigator && typeof navigator.share === 'function') {
+                try {
+                    await navigator.share({
+                        title: prop.title || 'Scotland Property',
+                        text: text,
+                        url: url !== '#' ? url : undefined
+                    });
+                    return;
+                } catch (e) {
+                    if (e && e.name === 'AbortError') return;
+                }
+            }
+            try {
+                if (navigator && navigator.clipboard && navigator.clipboard.writeText) {
+                    await navigator.clipboard.writeText(text);
+                } else {
+                    const ta = document.createElement('textarea');
+                    ta.value = text;
+                    ta.style.position = 'fixed';
+                    ta.style.opacity = '0';
+                    document.body.appendChild(ta);
+                    ta.select();
+                    document.execCommand('copy');
+                    document.body.removeChild(ta);
+                }
+                this.showToast('📋 Copied property summary to clipboard');
+            } catch (e) {
+                this.showToast('Could not copy summary: ' + (e.message || 'error'));
+            }
         },
 
         async runCommuteResearch(prop) {
@@ -1282,8 +2034,8 @@ window.propertyAgentApp = function propertyAgentApp() {
 
         getCommuteButtonLabel(listingId) {
             if (this.isCommuteLoading(listingId)) return 'Generating Commute...';
-            if (this.hasCommuteReport(listingId)) return 'Refresh Commute AI';
-            return 'Commute AI';
+            if (this.hasCommuteReport(listingId)) return this.isRuralMode() ? 'Refresh Transit' : 'Refresh Commute AI';
+            return this.isRuralMode() ? 'Transit Check' : 'Commute AI';
         },
 
         toggleThinking(listingId) {
@@ -1355,7 +2107,8 @@ window.propertyAgentApp = function propertyAgentApp() {
 
         async loadSuggestions() {
             try {
-                this.suggestions = await Api.getSuggestions();
+                const mode = (this.filters && this.filters.searchMode) || 'COMMUTER';
+                this.suggestions = await Api.getSuggestions(mode);
             } catch (e) {
                 this.suggestions = [];
             }
@@ -1393,17 +2146,44 @@ window.propertyAgentApp = function propertyAgentApp() {
 
         removeCriterion(idx) {
             const removed = this.filters.dynamicCriteria[idx];
+            if (!removed) return;
+            const snapshot = { ...removed };
             this.filters.dynamicCriteria.splice(idx, 1);
-            if (removed && this.semanticQueryActive && removed.rule.toLowerCase() === this.semanticQueryActive.toLowerCase()) {
+            if (snapshot.rule && this.semanticQueryActive && snapshot.rule.toLowerCase() === this.semanticQueryActive.toLowerCase()) {
                 this.abortSemanticSearchState(false);
             }
             this.runRanker();
+            if (typeof this.showToast === 'function') {
+                this.showToast('Removed criterion: ' + snapshot.rule, {
+                    actionLabel: 'Undo',
+                    durationMs: 6000,
+                    onAction: () => {
+                        const list = this.filters.dynamicCriteria || [];
+                        const insertAt = Math.max(0, Math.min(idx, list.length));
+                        list.splice(insertAt, 0, snapshot);
+                        this.runRanker();
+                        this.showToast('Restored criterion: ' + snapshot.rule);
+                    }
+                });
+            }
         },
 
         clearAllCriteria() {
+            const prev = (this.filters.dynamicCriteria || []).map(c => ({ ...c }));
             this.filters.dynamicCriteria = [];
             this.abortSemanticSearchState(false);
             this.runRanker();
+            if (prev.length > 0 && typeof this.showToast === 'function') {
+                this.showToast('Cleared ' + prev.length + ' criteria', {
+                    actionLabel: 'Undo',
+                    durationMs: 6000,
+                    onAction: () => {
+                        this.filters.dynamicCriteria = prev;
+                        this.runRanker();
+                        this.showToast('Restored ' + prev.length + ' criteria');
+                    }
+                });
+            }
         },
 
         showAllDbProperties() {
@@ -1416,14 +2196,20 @@ window.propertyAgentApp = function propertyAgentApp() {
             if (!this.scrapeJob || !this.scrapeJob.running) {
                 this.filters.radiusMiles = 25.0;
             }
-            this.filters.maxDoorToCentralCommuteMins = 60;
-            this.filters.maxSecondCommuteMins = 60;
-            this.filters.minServicesPerHour = 1;
+            if (this.isRuralMode()) {
+                this.filters.minPlotAcres = 0;
+                this.filters.requireSubstantialLand = false;
+                this.filters.requireGated = false;
+            } else {
+                this.filters.maxDoorToCentralCommuteMins = 60;
+                this.filters.maxSecondCommuteMins = 60;
+                this.filters.minServicesPerHour = 1;
+                this.filters.requireFreeStationParking = false;
+                this.filters.requireStepFreeCategoryA = false;
+            }
             this.filters.maxPrice = Math.max(Number(this.filters.maxPrice) || 0, 500000);
             this.filters.maxUpfrontCashGbp = 0;
             this.filters.minBedrooms = 1;
-            this.filters.requireFreeStationParking = false;
-            this.filters.requireStepFreeCategoryA = false;
             this.runRanker();
         },
 
@@ -1438,7 +2224,9 @@ window.propertyAgentApp = function propertyAgentApp() {
 
         resetDefaultCriteria() {
             this.filters.bypassHardFilters = false;
-            this.filters.dynamicCriteria = State.createResetCriteria();
+            this.filters.dynamicCriteria = this.isRuralMode()
+                ? State.createRuralCriteria()
+                : State.createResetCriteria();
             this.runRanker();
         },
 
@@ -1470,6 +2258,16 @@ window.propertyAgentApp = function propertyAgentApp() {
             try {
                 const payload = this.buildSanitizedFilters();
                 State.savePersistedFilters(payload);
+                const activeMode = (payload.searchMode || 'COMMUTER') === 'RURAL_QUIET' ? 'RURAL_QUIET' : 'COMMUTER';
+                State.saveModeProfile(activeMode, {
+                    propertyTypes: payload.propertyTypes,
+                    dynamicCriteria: payload.dynamicCriteria,
+                    centerLocation: payload.centerLocation,
+                    radiusMiles: payload.radiusMiles,
+                    minPlotAcres: activeMode === 'RURAL_QUIET' ? Number(payload.minPlotAcres || 0) : 0,
+                    requireSubstantialLand: activeMode === 'RURAL_QUIET' ? !!payload.requireSubstantialLand : false,
+                    requireGated: activeMode === 'RURAL_QUIET' ? !!payload.requireGated : false
+                });
                 if (this.skipNextPrefSave) {
                     this.skipNextPrefSave = false;
                 } else {
@@ -1940,7 +2738,8 @@ window.propertyAgentApp = function propertyAgentApp() {
                 ? ('≤£' + (maxPrice >= 1000 ? Math.round(maxPrice / 1000) + 'k' : maxPrice))
                 : 'Any £';
             const beds = Number(this.filters && this.filters.minBedrooms) || 1;
-            return `${center} • ${radius} mi • ${priceStr} • ${beds}+ beds`;
+            const modeTag = this.isRuralMode() ? '🌿 Quiet Life • ' : '';
+            return `${modeTag}${center} • ${radius} mi • ${priceStr} • ${beds}+ beds`;
         },
 
         applyTheme(isDark) {
@@ -2138,6 +2937,8 @@ window.propertyAgentApp = function propertyAgentApp() {
                             return (b.priceDropGbp || 0) - (a.priceDropGbp || 0);
                         case 'beds_desc':
                             return (b.bedrooms || 0) - (a.bedrooms || 0);
+                        case 'acres_desc':
+                            return (b.estimatedPlotAcres || -1) - (a.estimatedPlotAcres || -1);
                         default:
                             return (b.overallScore || 0) - (a.overallScore || 0);
                     }
@@ -2164,9 +2965,13 @@ window.propertyAgentApp = function propertyAgentApp() {
             this.filters = State.createInitialFilters();
             this.offersOverSelectValue = 'AUTO';
             this.showSecondCommuter = false;
+            this.showTransitSection = true;
+            this.postcodeCheckLabel = '';
+            this.postcodeCheckError = '';
             this.abortSemanticSearchState(false);
             this.clearQuickFilters();
             State.clearPersistedFilters();
+            this.loadSuggestions().catch(() => {});
             this.runRanker();
             this.showToast('Filters reset to defaults');
         },
@@ -2223,6 +3028,133 @@ window.propertyAgentApp = function propertyAgentApp() {
             }
         },
 
+        cardPhotos(prop) {
+            if (!prop) return [this.placeholderImageUrl];
+            const imgs = prop.allImageUrls;
+            const thumb = prop.thumbnailUrl;
+            const c = prop._cardPhotosCache;
+            if (c && c.imgs === imgs && c.thumb === thumb) {
+                return c.value;
+            }
+            const seen = new Set();
+            const out = [];
+            if (Array.isArray(imgs)) {
+                for (const u of imgs) {
+                    if (this.isRealMediaUrl(u) && !seen.has(u)) {
+                        seen.add(u);
+                        out.push(u);
+                    }
+                }
+            }
+            if (out.length === 0) {
+                out.push(this.isRealMediaUrl(thumb) ? thumb : this.placeholderImageUrl);
+            }
+            prop._cardPhotosCache = { imgs, thumb, value: out };
+            return out;
+        },
+
+        cardPhotoIndex(listingId) {
+            if (!listingId) return 0;
+            const idx = this.cardPhotoIndexById[listingId];
+            return Number.isInteger(idx) && idx >= 0 ? idx : 0;
+        },
+
+        shouldLoadCardSlide(prop, slideIdx) {
+            if (!prop) return false;
+            const cur = this.cardPhotoIndex(prop.listingId);
+            return Math.abs(slideIdx - cur) <= 1;
+        },
+
+        cardVisibleDots(prop) {
+            const total = this.cardPhotos(prop).length;
+            if (total <= 1) return [];
+            const cur = Math.min(total - 1, this.cardPhotoIndex(prop.listingId));
+            const maxDots = 5;
+            let start = 0;
+            let end = total - 1;
+            if (total > maxDots) {
+                start = Math.max(0, Math.min(total - maxDots, cur - 2));
+                end = start + maxDots - 1;
+            }
+            const dots = [];
+            for (let i = start; i <= end; i++) {
+                const isEdge = (i === start && start > 0) || (i === end && end < total - 1);
+                dots.push({ idx: i, active: i === cur, edge: isEdge });
+            }
+            return dots;
+        },
+
+        dismissSwipeHint() {
+            if (this.swipeHintDismissed) return;
+            this.swipeHintDismissed = true;
+            try {
+                if (window.localStorage) {
+                    window.localStorage.setItem('scotland_properties_swipe_hint_seen_v1', '1');
+                }
+            } catch (e) {}
+        },
+
+        onCardTrackScroll(prop, trackEl) {
+            if (!prop || !trackEl) return;
+            if (trackEl._carouselRaf) return;
+            trackEl._carouselRaf = requestAnimationFrame(() => {
+                trackEl._carouselRaf = 0;
+                const width = trackEl.clientWidth;
+                if (!width) return;
+                const total = this.cardPhotos(prop).length;
+                const idx = Math.max(0, Math.min(total - 1, Math.round(trackEl.scrollLeft / width)));
+                if (this.cardPhotoIndex(prop.listingId) !== idx) {
+                    this.cardPhotoIndexById = { ...this.cardPhotoIndexById, [prop.listingId]: idx };
+                    if (idx > 0) {
+                        this.dismissSwipeHint();
+                    }
+                }
+            });
+        },
+
+        stepCardPhoto(prop, delta, containerEl) {
+            if (!prop || !containerEl) return;
+            const photos = this.cardPhotos(prop);
+            if (photos.length <= 1) return;
+            const track = containerEl.querySelector('.card-carousel__track');
+            if (!track) return;
+            const cur = this.cardPhotoIndex(prop.listingId);
+            const next = (cur + delta + photos.length) % photos.length;
+            this.cardPhotoIndexById = { ...this.cardPhotoIndexById, [prop.listingId]: next };
+            this.dismissSwipeHint();
+            track.scrollTo({ left: next * track.clientWidth, behavior: 'smooth' });
+        },
+
+        onCardPointerDown(prop, evt) {
+            if (!prop || !evt) return;
+            this._cardPointerState = {
+                id: prop.listingId,
+                startX: evt.clientX || 0,
+                startY: evt.clientY || 0,
+                moved: false
+            };
+        },
+
+        onCardPointerMove(evt) {
+            const st = this._cardPointerState;
+            if (!st || st.moved || !evt) return;
+            if (Math.abs((evt.clientX || 0) - st.startX) > 8) {
+                st.moved = true;
+            }
+        },
+
+        onCardPhotoClick(prop) {
+            if (!prop) return;
+            const st = this._cardPointerState;
+            if (st && st.moved) {
+                st.moved = false;
+                return;
+            }
+            const photos = this.cardPhotos(prop);
+            const idx = Math.min(photos.length - 1, this.cardPhotoIndex(prop.listingId));
+            this.openPropertyModal(prop, photos[idx] || null);
+        },
+
         modalPhotos() {
             const prop = this.selectedProperty;
             if (!prop) return [];
@@ -2257,17 +3189,403 @@ window.propertyAgentApp = function propertyAgentApp() {
             this.activeModalPhoto = photos[next];
         },
 
-        handleModalKeydown(event) {
-            if (!this.selectedProperty) return;
-            if (event && (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)) return;
-            const tag = event && event.target && event.target.tagName ? event.target.tagName.toUpperCase() : '';
-            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-            if (event.key === 'ArrowLeft') {
+        openLightbox(images, startIndex = 0, title = '') {
+            const valid = (Array.isArray(images) ? images : []).filter(u => this.isRealMediaUrl(u));
+            if (valid.length === 0) return;
+            this.lightboxImages = valid;
+            this.lightboxIndex = Math.max(0, Math.min(valid.length - 1, Number(startIndex) || 0));
+            this.lightboxTitle = title || (this.selectedProperty && this.selectedProperty.title) || 'Property Media';
+            this.resetLightboxZoom();
+            this.lightboxOpen = true;
+        },
+
+        closeLightbox() {
+            this.lightboxOpen = false;
+            this.resetLightboxZoom();
+        },
+
+        activeLightboxUrl() {
+            if (!this.lightboxImages || this.lightboxImages.length === 0) return this.placeholderImageUrl;
+            return this.lightboxImages[this.lightboxIndex] || this.lightboxImages[0];
+        },
+
+        stepLightbox(delta) {
+            const list = this.lightboxImages || [];
+            if (list.length <= 1) return;
+            this.lightboxIndex = (this.lightboxIndex + delta + list.length) % list.length;
+            this.resetLightboxZoom();
+        },
+
+        zoomLightbox(delta) {
+            const next = Math.max(1, Math.min(4, Number((this.lightboxScale + delta).toFixed(2))));
+            this.lightboxScale = next;
+            if (next <= 1.02) {
+                this.lightboxPanX = 0;
+                this.lightboxPanY = 0;
+            }
+        },
+
+        resetLightboxZoom() {
+            this.lightboxScale = 1;
+            this.lightboxPanX = 0;
+            this.lightboxPanY = 0;
+            this._lbDragging = false;
+            this._lbMouseDragging = false;
+            this._lbPinchDist = 0;
+        },
+
+        isLightboxZoomed() {
+            return Number(this.lightboxScale || 1) > 1.05;
+        },
+
+        onLightboxWheel(evt) {
+            if (!evt) return;
+            this.zoomLightbox(evt.deltaY < 0 ? 0.25 : -0.25);
+        },
+
+        onLightboxMouseDown(evt) {
+            if (!evt || evt.button !== 0 || this.lightboxScale <= 1.05) return;
+            this._lbMouseDragging = true;
+            this._lbDragStartX = evt.clientX - this.lightboxPanX;
+            this._lbDragStartY = evt.clientY - this.lightboxPanY;
+        },
+
+        onLightboxMouseMove(evt) {
+            if (!evt || !this._lbMouseDragging || this.lightboxScale <= 1.05) return;
+            this.lightboxPanX = Math.max(-480, Math.min(480, evt.clientX - this._lbDragStartX));
+            this.lightboxPanY = Math.max(-480, Math.min(480, evt.clientY - this._lbDragStartY));
+        },
+
+        onLightboxMouseUp() {
+            this._lbMouseDragging = false;
+        },
+
+        isSearchModeAi() {
+            return this.searchInputMode === 'ai';
+        },
+
+        isSearchModeInstant() {
+            return this.searchInputMode !== 'ai';
+        },
+
+        setSearchInputMode(mode) {
+            const next = mode === 'ai' ? 'ai' : 'instant';
+            if (next === 'ai' && !(this.semanticQuery || '').trim() && (this.quickSearch || '').trim()) {
+                this.semanticQuery = this.quickSearch.trim();
+            }
+            this.searchInputMode = next;
+            this.$nextTick(() => {
+                const input = this.$refs && this.$refs.quickSearchInput;
+                if (input && typeof input.focus === 'function') {
+                    input.focus();
+                }
+            });
+        },
+
+        activeSearchQuery() {
+            return this.isSearchModeAi() ? (this.semanticQuery || '') : (this.quickSearch || '');
+        },
+
+        onUnifiedSearchInput(val) {
+            if (this.isSearchModeAi()) {
+                this.semanticQuery = val;
+            } else {
+                this.quickSearch = val;
+                this.currentPage = 1;
+                this.refreshMap(false);
+            }
+        },
+
+        onUnifiedSearchEnter() {
+            if (this.isSearchModeAi()) {
+                void this.runSemanticSearch();
+            }
+        },
+
+        hasActiveSearchText() {
+            if (this.isSearchModeAi()) {
+                return Boolean((this.semanticQuery || '').trim() || this.semanticResults !== null || this.semanticQueryActive);
+            }
+            return Boolean((this.quickSearch || '').trim());
+        },
+
+        clearActiveSearch() {
+            if (this.isSearchModeAi()) {
+                this.clearSemanticSearch();
+            } else {
+                this.quickSearch = '';
+                this.currentPage = 1;
+                this.refreshMap(false);
+            }
+        },
+
+        promoteInstantToAiSearch() {
+            const q = (this.quickSearch || '').trim();
+            if (!q) return;
+            this.semanticQuery = q;
+            this.searchInputMode = 'ai';
+            this.quickSearch = '';
+            this.currentPage = 1;
+            void this.runSemanticSearch();
+        },
+
+        isMaxPricePreset(val) {
+            return Number(this.filters.maxPrice || 0) === Number(val);
+        },
+
+        applyMaxPricePreset(val) {
+            this.filters.maxPrice = Number(val);
+            this.triggerRanker(50);
+        },
+
+        formatPricePreset(val) {
+            return '£' + Math.round(Number(val) / 1000) + 'k';
+        },
+
+        isMinBedsPreset(val) {
+            return Number(this.filters.minBedrooms || 0) === Number(val);
+        },
+
+        applyMinBedsPreset(val) {
+            this.filters.minBedrooms = Number(val);
+            this.triggerRanker(50);
+        },
+
+        activeFilterCount() {
+            return this.activeFilterChips ? this.activeFilterChips().length : 0;
+        },
+
+        criteriaMatchSummary(prop) {
+            if (!prop) return '';
+            const matched = Array.isArray(prop.matchedCriteria) ? prop.matchedCriteria.length : 0;
+            const compromised = Array.isArray(prop.compromisedCriteria) ? prop.compromisedCriteria.length : 0;
+            const total = matched + compromised;
+            if (total === 0) return '';
+            if (compromised === 0) return '✓ ' + matched + ' matched';
+            return '✓ ' + matched + '/' + total + ' rules';
+        },
+
+        hasCriteriaMatchSummary(prop) {
+            return Boolean(this.criteriaMatchSummary(prop));
+        },
+
+        lightboxTransformStyle() {
+            return 'transform: translate3d(' + this.lightboxPanX + 'px, ' + this.lightboxPanY + 'px, 0) scale(' + this.lightboxScale + ');';
+        },
+
+        onLightboxTouchStart(evt) {
+            if (!evt || !evt.touches) return;
+            if (evt.touches.length === 2) {
+                const dx = evt.touches[0].clientX - evt.touches[1].clientX;
+                const dy = evt.touches[0].clientY - evt.touches[1].clientY;
+                this._lbPinchDist = Math.hypot(dx, dy);
+                this._lbPinchBaseScale = this.lightboxScale;
+                return;
+            }
+            if (evt.touches.length === 1) {
+                const t = evt.touches[0];
+                const now = Date.now();
+                if (now - (this._lbLastTapMs || 0) < 280) {
+                    this._lbLastTapMs = 0;
+                    if (this.lightboxScale > 1.1) {
+                        this.resetLightboxZoom();
+                    } else {
+                        this.lightboxScale = 2.2;
+                    }
+                    return;
+                }
+                this._lbLastTapMs = now;
+                this._lbTouchStartX = t.clientX;
+                this._lbTouchStartY = t.clientY;
+                this._lbDragStartX = t.clientX - this.lightboxPanX;
+                this._lbDragStartY = t.clientY - this.lightboxPanY;
+                this._lbDragging = this.lightboxScale > 1.05;
+            }
+        },
+
+        onLightboxTouchMove(evt) {
+            if (!evt || !evt.touches) return;
+            if (evt.touches.length === 2 && this._lbPinchDist > 0) {
+                const dx = evt.touches[0].clientX - evt.touches[1].clientX;
+                const dy = evt.touches[0].clientY - evt.touches[1].clientY;
+                const dist = Math.hypot(dx, dy);
+                const next = Math.max(1, Math.min(4, this._lbPinchBaseScale * (dist / this._lbPinchDist)));
+                this.lightboxScale = Number(next.toFixed(2));
+                if (this.lightboxScale <= 1.02) {
+                    this.lightboxPanX = 0;
+                    this.lightboxPanY = 0;
+                }
+                return;
+            }
+            if (evt.touches.length === 1 && this._lbDragging && this.lightboxScale > 1.05) {
+                const t = evt.touches[0];
+                this.lightboxPanX = Math.max(-320, Math.min(320, t.clientX - this._lbDragStartX));
+                this.lightboxPanY = Math.max(-320, Math.min(320, t.clientY - this._lbDragStartY));
+            }
+        },
+
+        onLightboxTouchEnd(evt) {
+            this._lbPinchDist = 0;
+            this._lbDragging = false;
+            if (this.lightboxScale > 1.05) return;
+            const t = evt && evt.changedTouches && evt.changedTouches[0];
+            if (!t) return;
+            const dx = t.clientX - (this._lbTouchStartX || 0);
+            const dy = t.clientY - (this._lbTouchStartY || 0);
+            if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+                this.stepLightbox(dx < 0 ? 1 : -1);
+            }
+        },
+
+        handleGlobalKeydown(event) {
+            if (!event) return;
+
+            // Focus trapping inside active dialog
+            if (event.key === 'Tab') {
+                const anyOpen = this.lightboxOpen || this.showShortcutsModal || this.showAdminPage || this.showCompareModal || this.selectedProperty;
+                if (anyOpen) {
+                    const dialogs = document.querySelectorAll('[role="dialog"]');
+                    let activeDialog = null;
+                    for (let i = dialogs.length - 1; i >= 0; i--) {
+                        if (dialogs[i] && dialogs[i].offsetParent !== null) {
+                            activeDialog = dialogs[i];
+                            break;
+                        }
+                    }
+                    if (activeDialog) {
+                        const focusables = Array.from(activeDialog.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'))
+                            .filter(el => el.offsetParent !== null);
+                        if (focusables.length > 0) {
+                            const first = focusables[0];
+                            const last = focusables[focusables.length - 1];
+                            if (event.shiftKey && document.activeElement === first) {
+                                event.preventDefault();
+                                last.focus();
+                            } else if (!event.shiftKey && (document.activeElement === last || !activeDialog.contains(document.activeElement))) {
+                                event.preventDefault();
+                                first.focus();
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+
+            const tag = event.target && event.target.tagName ? event.target.tagName.toUpperCase() : '';
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (event.target && event.target.isContentEditable)) {
+                return;
+            }
+            if (event.altKey || event.ctrlKey || event.metaKey) return;
+
+            if (this.lightboxOpen) {
+                if (event.key === 'ArrowLeft') {
+                    event.preventDefault();
+                    this.stepLightbox(-1);
+                } else if (event.key === 'ArrowRight') {
+                    event.preventDefault();
+                    this.stepLightbox(1);
+                } else if (event.key === '+' || event.key === '=') {
+                    event.preventDefault();
+                    this.zoomLightbox(0.4);
+                } else if (event.key === '-') {
+                    event.preventDefault();
+                    this.zoomLightbox(-0.4);
+                } else if (event.key === '0') {
+                    event.preventDefault();
+                    this.resetLightboxZoom();
+                }
+                return;
+            }
+
+            if (this.selectedProperty) {
+                if (event.key === 'ArrowLeft') {
+                    event.preventDefault();
+                    this.stepModalPhoto(-1);
+                } else if (event.key === 'ArrowRight') {
+                    event.preventDefault();
+                    this.stepModalPhoto(1);
+                } else if (event.key === '[' && this.canStepModalProperty(-1)) {
+                    event.preventDefault();
+                    void this.stepModalProperty(-1);
+                } else if (event.key === ']' && this.canStepModalProperty(1)) {
+                    event.preventDefault();
+                    void this.stepModalProperty(1);
+                } else if (event.key === 's' || event.key === 'S') {
+                    event.preventDefault();
+                    void this.toggleShortlist(this.selectedProperty);
+                } else if (event.key === 'c' || event.key === 'C') {
+                    event.preventDefault();
+                    this.toggleCompare(this.selectedProperty);
+                } else if (event.key === '1') {
+                    event.preventDefault();
+                    this.setModalTab('overview');
+                } else if (event.key === '2' && this.realFloorplanUrls(this.selectedProperty).length > 0) {
+                    event.preventDefault();
+                    this.setModalTab('floorplan');
+                } else if (event.key === '3') {
+                    event.preventDefault();
+                    this.setModalTab('costs');
+                } else if (event.key === '4') {
+                    event.preventDefault();
+                    this.setModalTab('notes');
+                }
+                return;
+            }
+
+            if (this.showAdminPage || this.showCompareModal || this.chatOpen || this.authRequired) return;
+
+            if (event.key === '?') {
                 event.preventDefault();
-                this.stepModalPhoto(-1);
-            } else if (event.key === 'ArrowRight') {
+                this.showShortcutsModal = !this.showShortcutsModal;
+                return;
+            }
+            if (this.showShortcutsModal) return;
+
+            if (event.key === '/') {
+                const input = this.$refs && this.$refs.quickSearchInput;
+                if (input && typeof input.focus === 'function') {
+                    event.preventDefault();
+                    input.focus();
+                    input.select();
+                }
+                return;
+            }
+
+            const visible = this.paginatedResults ? this.paginatedResults() : [];
+            if (!visible || visible.length === 0 || this.viewMode === 'MAP') return;
+
+            if (event.key === 'j' || event.key === 'J') {
                 event.preventDefault();
-                this.stepModalPhoto(1);
+                const next = Math.min(visible.length - 1, (this.focusedCardIndex < 0 ? -1 : this.focusedCardIndex) + 1);
+                this.focusedCardIndex = next;
+                this.$nextTick(() => {
+                    const el = document.querySelector('[data-card-index="' + next + '"]');
+                    if (el && typeof el.scrollIntoView === 'function') {
+                        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    }
+                });
+            } else if (event.key === 'k' || event.key === 'K') {
+                event.preventDefault();
+                const next = Math.max(0, (this.focusedCardIndex < 0 ? 0 : this.focusedCardIndex - 1));
+                this.focusedCardIndex = next;
+                this.$nextTick(() => {
+                    const el = document.querySelector('[data-card-index="' + next + '"]');
+                    if (el && typeof el.scrollIntoView === 'function') {
+                        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    }
+                });
+            } else if (event.key === 'Enter' && this.focusedCardIndex >= 0 && visible[this.focusedCardIndex]) {
+                event.preventDefault();
+                void this.openPropertyModal(visible[this.focusedCardIndex]);
+            } else if ((event.key === 's' || event.key === 'S') && this.focusedCardIndex >= 0 && visible[this.focusedCardIndex]) {
+                event.preventDefault();
+                void this.toggleShortlist(visible[this.focusedCardIndex]);
+            } else if ((event.key === 'c' || event.key === 'C') && this.focusedCardIndex >= 0 && visible[this.focusedCardIndex]) {
+                event.preventDefault();
+                this.toggleCompare(visible[this.focusedCardIndex]);
+            } else if ((event.key === 'h' || event.key === 'H') && this.focusedCardIndex >= 0 && visible[this.focusedCardIndex]) {
+                event.preventDefault();
+                void this.toggleHideProperty(visible[this.focusedCardIndex]);
             }
         },
 
@@ -2278,6 +3596,10 @@ window.propertyAgentApp = function propertyAgentApp() {
                 : '';
             const chipKey = JSON.stringify([
                 !!f.bypassHardFilters,
+                String(f.searchMode || 'COMMUTER'),
+                Number(f.minPlotAcres || 0),
+                !!f.requireSubstantialLand,
+                !!f.requireGated,
                 Number(f.maxPrice || 0),
                 propTypesKey,
                 Number(f.minBedrooms || 0),
@@ -2296,6 +3618,34 @@ window.propertyAgentApp = function propertyAgentApp() {
                 return this._activeFilterChipsCache.value;
             }
             const chips = [];
+            if (f.searchMode === 'RURAL_QUIET') {
+                chips.push({
+                    id: 'ruralmode',
+                    label: '🌿 Quiet Life & Country',
+                    clear: () => { this.switchSearchMode('COMMUTER'); }
+                });
+                if (Number(f.minPlotAcres || 0) > 0) {
+                    chips.push({
+                        id: 'minacres',
+                        label: '🌾 ≥' + Number(f.minPlotAcres) + ' acres',
+                        clear: () => { this.filters.minPlotAcres = 0; this.runRanker(); }
+                    });
+                }
+                if (f.requireSubstantialLand) {
+                    chips.push({
+                        id: 'subland',
+                        label: '🌳 Substantial Land / Outdoor Space',
+                        clear: () => { this.filters.requireSubstantialLand = false; this.runRanker(); }
+                    });
+                }
+                if (f.requireGated) {
+                    chips.push({
+                        id: 'gated',
+                        label: '🔒 Gated Only',
+                        clear: () => { this.filters.requireGated = false; this.runRanker(); }
+                    });
+                }
+            }
             if (f.bypassHardFilters) {
                 chips.push({
                     id: 'bypass',
@@ -2313,12 +3663,20 @@ window.propertyAgentApp = function propertyAgentApp() {
             const normalizedTypes = Array.isArray(f.propertyTypes)
                 ? f.propertyTypes.map(t => String(t).toLowerCase()).sort().join(',')
                 : '';
+            const defaultTypeKey = this.isRuralMode()
+                ? 'bungalow,cottage,detached,farmhouse'
+                : 'bungalow,detached,semi-detached';
             if (Array.isArray(f.propertyTypes) && f.propertyTypes.length > 0
-                    && normalizedTypes !== 'bungalow,detached,semi-detached') {
+                    && normalizedTypes !== defaultTypeKey) {
                 chips.push({
                     id: 'proptypes',
                     label: 'Types: ' + f.propertyTypes.join(', '),
-                    clear: () => { this.filters.propertyTypes = ['Detached', 'Semi-Detached', 'Bungalow']; this.runRanker(); }
+                    clear: () => {
+                        this.filters.propertyTypes = this.isRuralMode()
+                            ? [...State.RURAL_DEFAULT_PROPERTY_TYPES]
+                            : [...State.COMMUTER_DEFAULT_PROPERTY_TYPES];
+                        this.runRanker();
+                    }
                 });
             }
             if (Number(f.minBedrooms || 0) > 1) {
@@ -2335,26 +3693,28 @@ window.propertyAgentApp = function propertyAgentApp() {
                     clear: () => { this.filters.maxUpfrontCashGbp = 0; this.runRanker(); }
                 });
             }
-            if (f.requireFreeStationParking) {
-                chips.push({
-                    id: 'pr',
-                    label: '🅿️ Free P&R Only',
-                    clear: () => { this.filters.requireFreeStationParking = false; this.runRanker(); }
-                });
-            }
-            if (f.requireStepFreeCategoryA) {
-                chips.push({
-                    id: 'cata',
-                    label: '♿ Cat A Step-Free',
-                    clear: () => { this.filters.requireStepFreeCategoryA = false; this.runRanker(); }
-                });
-            }
-            if (this.showSecondCommuter && f.secondCenterLocation && String(f.secondCenterLocation).trim()) {
-                chips.push({
-                    id: 'partnerb',
-                    label: '👥 Partner B: ' + String(f.secondCenterLocation).trim() + ' (≤' + (f.maxSecondCommuteMins || 45) + 'm)',
-                    clear: () => { this.filters.secondCenterLocation = ''; this.showSecondCommuter = false; this.runRanker(); }
-                });
+            if (f.searchMode !== 'RURAL_QUIET') {
+                if (f.requireFreeStationParking) {
+                    chips.push({
+                        id: 'pr',
+                        label: '🅿️ Free P&R Only',
+                        clear: () => { this.filters.requireFreeStationParking = false; this.runRanker(); }
+                    });
+                }
+                if (f.requireStepFreeCategoryA) {
+                    chips.push({
+                        id: 'cata',
+                        label: '♿ Cat A Step-Free',
+                        clear: () => { this.filters.requireStepFreeCategoryA = false; this.runRanker(); }
+                    });
+                }
+                if (this.showSecondCommuter && f.secondCenterLocation && String(f.secondCenterLocation).trim()) {
+                    chips.push({
+                        id: 'partnerb',
+                        label: '👥 Partner B: ' + String(f.secondCenterLocation).trim() + ' (≤' + (f.maxSecondCommuteMins || 45) + 'm)',
+                        clear: () => { this.filters.secondCenterLocation = ''; this.showSecondCommuter = false; this.runRanker(); }
+                    });
+                }
             }
             if (this.onlyPriceDrops) {
                 chips.push({
@@ -2384,7 +3744,8 @@ window.propertyAgentApp = function propertyAgentApp() {
                     commute_asc: 'Sort: Fastest Commute',
                     value_asc: 'Sort: Best £/m²',
                     drop_desc: 'Sort: Biggest Drop',
-                    beds_desc: 'Sort: Most Beds'
+                    beds_desc: 'Sort: Most Beds',
+                    acres_desc: 'Sort: Most Land (Acres)'
                 };
                 chips.push({
                     id: 'sort',

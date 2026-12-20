@@ -1,0 +1,188 @@
+/* Inline swipeable photo carousel on property list cards (mobile + desktop) */
+
+.card-carousel {
+    position: relative;
+    overflow: hidden;
+    border-radius: 0.625rem;
+    border: 1px solid #e2e8f0;
+    background-color: #0f172a;
+    flex-shrink: 0;
+    width: 100%;
+    height: 13.5rem;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: pointer;
+}
+
+@media (min-width: 640px) {
+    .card-carousel {
+        width: 14rem;
+        height: 10rem;
+    }
+}
+
+.card-carousel--compact {
+    height: 12.5rem;
+}
+
+@media (min-width: 640px) {
+    .card-carousel--compact {
+        width: 13.5rem;
+        height: 9.5rem;
+    }
+}
+
+html.dark .card-carousel {
+    border-color: #334155;
+    background-color: #020617;
+}
+
+.card-carousel__track {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scroll-snap-type: x mandatory;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    touch-action: pan-x pan-y;
+}
+
+.card-carousel__track::-webkit-scrollbar {
+    display: none;
+}
+
+.card-carousel__slide {
+    flex: 0 0 100%;
+    width: 100%;
+    height: 100%;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+    position: relative;
+    background-color: #0f172a;
+}
+
+.card-carousel__img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    pointer-events: none;
+    -webkit-user-drag: none;
+}
+
+.card-carousel__counter {
+    position: absolute;
+    top: 0.45rem;
+    right: 0.45rem;
+    padding: 0.15rem 0.5rem;
+    border-radius: 9999px;
+    background: rgba(15, 23, 42, 0.72);
+    color: #f8fafc;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.25;
+    font-variant-numeric: tabular-nums;
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    pointer-events: none;
+    z-index: 2;
+}
+
+.card-carousel__hint {
+    position: absolute;
+    top: 0.45rem;
+    left: 0.45rem;
+    padding: 0.15rem 0.5rem;
+    border-radius: 9999px;
+    background: rgba(15, 23, 42, 0.72);
+    color: #e2e8f0;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.25;
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    pointer-events: none;
+    z-index: 2;
+}
+
+.card-carousel__nav {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 28px;
+    height: 28px;
+    border-radius: 9999px;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    background: rgba(15, 23, 42, 0.68);
+    color: #ffffff;
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    transition: opacity 0.15s ease, background-color 0.15s ease;
+    z-index: 3;
+    cursor: pointer;
+}
+
+.card-carousel__nav--prev {
+    left: 0.35rem;
+}
+
+.card-carousel__nav--next {
+    right: 0.35rem;
+}
+
+.card-carousel:hover .card-carousel__nav,
+.card-carousel:focus-within .card-carousel__nav {
+    opacity: 1;
+}
+
+.card-carousel__nav:hover {
+    background: rgba(15, 23, 42, 0.9);
+}
+
+@media (hover: none) and (pointer: coarse) {
+    .card-carousel__nav {
+        display: none;
+    }
+}
+
+.card-carousel__dots {
+    position: absolute;
+    bottom: 0.45rem;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 7px;
+    border-radius: 9999px;
+    background: rgba(15, 23, 42, 0.55);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    pointer-events: none;
+    z-index: 2;
+}
+
+.card-carousel__dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 9999px;
+    background: rgba(255, 255, 255, 0.48);
+    transition: transform 0.15s ease, opacity 0.15s ease, background-color 0.15s ease;
+}
+
+.card-carousel__dot--active {
+    background: #ffffff;
+    transform: scale(1.25);
+}
+
+.card-carousel__dot--edge {
+    transform: scale(0.75);
+    opacity: 0.65;
+}

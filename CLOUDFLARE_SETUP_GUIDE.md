@@ -1,6 +1,6 @@
 # Cloudflare Tunnel & Zero Trust Access Setup Guide
 
-Step-by-step production configuration guide for exposing the **Glasgow Property AI Agent** safely over the internet using **Cloudflare Tunnel** (`cloudflared`) and **Cloudflare Zero Trust Access** (Free tier for up to 50 users), aligned with the origin-side security controls implemented across [application.yml](src/main/resources/application.yml), [LocalRequestGuardFilter.java](src/main/java/com/glasgow/propertyagent/config/LocalRequestGuardFilter.java), [CloudflareAccessAuthFilter.java](src/main/java/com/glasgow/propertyagent/config/CloudflareAccessAuthFilter.java), and [WebMvcConfig.java](src/main/java/com/glasgow/propertyagent/config/WebMvcConfig.java).
+Step-by-step production configuration guide for exposing **Scotland Properties** safely over the internet using **Cloudflare Tunnel** (`cloudflared`) and **Cloudflare Zero Trust Access** (Free tier for up to 50 users), aligned with the origin-side security controls implemented across [application.yml](src/main/resources/application.yml), [LocalRequestGuardFilter.java](src/main/java/com/scotland/propertyagent/config/LocalRequestGuardFilter.java), [CloudflareAccessAuthFilter.java](src/main/java/com/scotland/propertyagent/config/CloudflareAccessAuthFilter.java), and [WebMvcConfig.java](src/main/java/com/scotland/propertyagent/config/WebMvcConfig.java).
 
 ---
 
@@ -54,7 +54,7 @@ Verify on the Cloudflare dashboard that the connector status changes to **HEALTH
    - **URL:** `127.0.0.1:8080`
 2. Expand **Additional application settings** → **HTTP Settings**:
    - **HTTP Host Header:** **LEAVE BLANK** *(critical)*.
-     > [LocalRequestGuardFilter.java](src/main/java/com/glasgow/propertyagent/config/LocalRequestGuardFilter.java) verifies that browser `Origin` matches `Host` (`homes.yourdomain.com`) to prevent CSRF and DNS rebinding. Rewriting `Host` to `localhost` in `cloudflared` causes `POST`/`PUT`/`DELETE` requests from `https://homes.yourdomain.com` to fail with `403 Cross-origin request rejected`.
+     > [LocalRequestGuardFilter.java](src/main/java/com/scotland/propertyagent/config/LocalRequestGuardFilter.java) verifies that browser `Origin` matches `Host` (`homes.yourdomain.com`) to prevent CSRF and DNS rebinding. Rewriting `Host` to `localhost` in `cloudflared` causes `POST`/`PUT`/`DELETE` requests from `https://homes.yourdomain.com` to fail with `403 Cross-origin request rejected`.
    - Keep timeout defaults as-is (the Spring Boot SSE endpoints emit 30-second keepalive comments and set `Cache-Control: no-cache, no-transform` + `X-Accel-Buffering: no`).
 3. Click **Save hostname** (Cloudflare automatically creates the proxied CNAME DNS record).
 

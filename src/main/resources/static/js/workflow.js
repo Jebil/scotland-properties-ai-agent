@@ -23,7 +23,26 @@
                 }
                 if (typeof this.showToast === 'function') {
                     const label = prop.address || prop.title || listingId;
-                    this.showToast(updated.shortlisted ? ('⭐ Shortlisted ' + label) : ('Removed from Shortlist: ' + label));
+                    if (updated.shortlisted) {
+                        this.showToast('⭐ Shortlisted ' + label);
+                    } else {
+                        this.showToast('Removed from Shortlist: ' + label, {
+                            actionLabel: 'Undo',
+                            durationMs: 6000,
+                            onAction: async () => {
+                                const restored = await Api.updateWorkflow(listingId, { shortlisted: true });
+                                prop.workflow = restored;
+                                this.syncWorkflowAcrossState(listingId, restored);
+                                await this.loadWorkflowSummary();
+                                if (this.filters.workflowFilter === 'SHORTLISTED') {
+                                    await this.runRanker();
+                                } else {
+                                    this.refreshMap(false);
+                                }
+                                this.showToast('⭐ Restored to Shortlist: ' + label);
+                            }
+                        });
+                    }
                 }
             } catch (e) {
                 console.warn('Shortlist update failed', e);
@@ -116,6 +135,89 @@
                 .filter(Boolean);
         },
 
+        compareBestMetrics() {
+            const list = this.comparedProperties();
+            const out = {
+                maxScore: null,
+                minPrice: null,
+                minCash: null,
+                minCommute: null,
+                minSqm: null,
+                maxAcres: null
+            };
+            if (!list || list.length < 2) return out;
+
+            const scores = list.map(p => Number(p.overallScore)).filter(Number.isFinite);
+            if (scores.length >= 2 && Math.max(...scores) !== Math.min(...scores)) {
+                out.maxScore = Math.max(...scores);
+            }
+
+            const prices = list.map(p => Number(p.priceGbp)).filter(n => Number.isFinite(n) && n > 0);
+            if (prices.length >= 2 && Math.max(...prices) !== Math.min(...prices)) {
+                out.minPrice = Math.min(...prices);
+            }
+
+            const cashes = list.map(p => Number(p.costBreakdown && p.costBreakdown.totalUpfrontCashGbp)).filter(n => Number.isFinite(n) && n > 0);
+            if (cashes.length >= 2 && Math.max(...cashes) !== Math.min(...cashes)) {
+                out.minCash = Math.min(...cashes);
+            }
+
+            const commutes = list.map(p => this.isRuralMode() ? Number(p.distanceFromTargetMiles) : Number(p.doorToTargetMins)).filter(n => Number.isFinite(n) && n > 0);
+            if (commutes.length >= 2 && Math.max(...commutes) !== Math.min(...commutes)) {
+                out.minCommute = Math.min(...commutes);
+            }
+
+            const sqms = list.map(p => Number(p.costBreakdown && p.costBreakdown.pricePerSqmGbp)).filter(n => Number.isFinite(n) && n > 0);
+            if (sqms.length >= 2 && Math.max(...sqms) !== Math.min(...sqms)) {
+                out.minSqm = Math.min(...sqms);
+            }
+
+            const acres = list.map(p => Number(p.estimatedPlotAcres)).filter(n => Number.isFinite(n) && n > 0);
+            if (acres.length >= 2 && Math.max(...acres) !== Math.min(...acres)) {
+                out.maxAcres = Math.max(...acres);
+            }
+
+            return out;
+        },
+
+        isBestCompareScore(cp) {
+            if (!cp) return false;
+            const best = this.compareBestMetrics().maxScore;
+            return best !== null && Number(cp.overallScore) === best;
+        },
+
+        isBestComparePrice(cp) {
+            if (!cp) return false;
+            const best = this.compareBestMetrics().minPrice;
+            return best !== null && Number(cp.priceGbp) === best;
+        },
+
+        isBestCompareCash(cp) {
+            if (!cp || !cp.costBreakdown) return false;
+            const best = this.compareBestMetrics().minCash;
+            return best !== null && Number(cp.costBreakdown.totalUpfrontCashGbp) === best;
+        },
+
+        isBestCompareCommute(cp) {
+            if (!cp) return false;
+            const best = this.compareBestMetrics().minCommute;
+            if (best === null) return false;
+            const val = this.isRuralMode() ? Number(cp.distanceFromTargetMiles) : Number(cp.doorToTargetMins);
+            return val === best;
+        },
+
+        isBestCompareSqm(cp) {
+            if (!cp || !cp.costBreakdown) return false;
+            const best = this.compareBestMetrics().minSqm;
+            return best !== null && Number(cp.costBreakdown.pricePerSqmGbp) === best;
+        },
+
+        isBestCompareAcres(cp) {
+            if (!cp) return false;
+            const best = this.compareBestMetrics().maxAcres;
+            return best !== null && Number(cp.estimatedPlotAcres) === best;
+        },
+
         viewingStatusBadgeText(status) {
             switch (status) {
                 case 'BOOKED': return '📅 Viewing Booked';
@@ -163,6 +265,9 @@
                     this.compareCache[listingId] = match || this.selectedProperty;
                 }
                 if (this.selectedProperty && this.selectedProperty.listingId === listingId) {
+                    this.modalInitialViewingStatus = this.modalViewingStatus;
+                    this.modalInitialViewingNotes = this.modalViewingNotes;
+                    this.modalUnsavedPrompt = false;
                     this.workflowSavedMsg = '✓ Saved viewing status & notes to PostgreSQL';
                 }
             } catch (e) {

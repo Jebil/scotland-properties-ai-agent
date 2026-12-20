@@ -11,11 +11,11 @@
         <relativePath/>
     </parent>
 
-    <groupId>com.glasgow</groupId>
-    <artifactId>property-ai-agent</artifactId>
+    <groupId>com.scotland</groupId>
+    <artifactId>scotland-properties-ai-agent</artifactId>
     <version>2.0.0</version>
-    <name>glasgow-property-ai-agent</name>
-    <description>Local Multimodal AI Agent for Rightmove/OTM Indexing, Commute Analysis, and Dynamic Ranking</description>
+    <name>scotland-properties-ai-agent</name>
+    <description>Scotland-Wide Multimodal AI Agent for Rightmove/OTM Indexing, ScotRail Commute Analysis, Home Reports, and Dynamic Ranking</description>
 
     <dependencies>
         <dependency>

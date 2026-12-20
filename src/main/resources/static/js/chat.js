@@ -37,6 +37,88 @@
             State.savePersistedChatShowDetails(this.chatShowDetails);
         },
 
+        activeChatHints() {
+            if (typeof this.isRuralMode === 'function' && this.isRuralMode()) {
+                return [
+                    'Summarise my Quiet Life filters',
+                    'Find detached cottages or farmhouses with 1+ acre',
+                    'Which top properties have outbuildings or gated access?',
+                    'Compare upfront cash & LBTT for the top 3 homes',
+                    'Switch back to Commuter mode'
+                ];
+            }
+            return [
+                'Summarise my current filters',
+                'Why is property #1 ranked highest?',
+                'Find 3+ bed detached homes under £350k with a driveway',
+                'What is the average price of homes near my target hub?',
+                'Switch to Quiet Life mode: 1+ acre near FK8'
+            ];
+        },
+
+        stopChat() {
+            if (!this.chatBusy) return;
+            if (this.chatAbortController) {
+                try { this.chatAbortController.abort(); } catch (e) {}
+                this.chatAbortController = null;
+            }
+            this.chatSequenceId++;
+            const partial = (this.chatLiveReply || '').trim();
+            this.chatMessages.push({
+                role: 'assistant',
+                content: partial ? (partial + '\n\n*(Stopped by user)*') : '⏹ Generation stopped.',
+                tools: Array.isArray(this.chatLiveTools) && this.chatLiveTools.length > 0 ? [...this.chatLiveTools] : [],
+                actions: [],
+                thinking: this.chatLiveThinking || '',
+                showDetails: null
+            });
+            this.chatBusy = false;
+            this.chatLiveStatus = '';
+            this.chatLiveTools = [];
+            this.chatLiveThinking = '';
+            this.chatLiveReply = '';
+            this.persistChatState();
+            this.scrollChat();
+        },
+
+        async copyChatMessage(text) {
+            if (typeof text !== 'string' || !text) return;
+            try {
+                if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                    await navigator.clipboard.writeText(text);
+                } else {
+                    const ta = document.createElement('textarea');
+                    ta.value = text;
+                    ta.setAttribute('readonly', '');
+                    ta.style.position = 'fixed';
+                    ta.style.opacity = '0';
+                    document.body.appendChild(ta);
+                    ta.select();
+                    document.execCommand('copy');
+                    document.body.removeChild(ta);
+                }
+                if (typeof this.showToast === 'function') {
+                    this.showToast('📋 Copied AI reply');
+                }
+            } catch (e) {
+                if (typeof this.showToast === 'function') {
+                    this.showToast('Could not copy message');
+                }
+            }
+        },
+
+        retryChatAt(assistantIndex) {
+            if (this.chatBusy || !Array.isArray(this.chatMessages)) return;
+            for (let i = Number(assistantIndex) - 1; i >= 0; i--) {
+                const msg = this.chatMessages[i];
+                if (msg && msg.role === 'user' && typeof msg.content === 'string' && msg.content.trim()) {
+                    this.chatInput = msg.content.trim();
+                    void this.sendChat();
+                    return;
+                }
+            }
+        },
+
         clearChat() {
             if (this.chatAbortController) {
                 try { this.chatAbortController.abort(); } catch (e) {}
@@ -232,13 +314,21 @@
                 const allowed = ['maxPrice', 'minBedrooms', 'radiusMiles', 'centerLocation', 'maxDoorToCentralCommuteMins',
                     'minServicesPerHour', 'requireFreeStationParking', 'requireStepFreeCategoryA', 'propertyTypes', 'transportModes',
                     'secondCenterLocation', 'maxSecondCommuteMins', 'firstTimeBuyer', 'additionalDwelling', 'depositPct',
-                    'maxUpfrontCashGbp', 'offersOverPremiumPct', 'workflowFilter'];
+                    'maxUpfrontCashGbp', 'offersOverPremiumPct', 'workflowFilter',
+                    'searchMode', 'minPlotAcres', 'requireSubstantialLand', 'requireGated'];
+                const prevSearchMode = this.filters.searchMode || 'COMMUTER';
                 for (const key of allowed) {
                     if (action.filters && action.filters[key] !== undefined) {
                         if (jobRunning && (key === 'centerLocation' || key === 'radiusMiles')) {
                             continue;
                         }
                         this.filters[key] = action.filters[key];
+                    }
+                }
+                if (action.filters && action.filters.searchMode && action.filters.searchMode !== prevSearchMode) {
+                    this.showTransitSection = action.filters.searchMode !== 'RURAL_QUIET';
+                    if (typeof this.loadSuggestions === 'function') {
+                        this.loadSuggestions().catch(() => {});
                     }
                 }
                 if (action.filters && Object.prototype.hasOwnProperty.call(action.filters, 'offersOverPremiumPct')) {

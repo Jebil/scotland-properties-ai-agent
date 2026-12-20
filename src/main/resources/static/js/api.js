@@ -139,8 +139,15 @@ window.PropertyAgentApi = (function () {
         getLlmStatus: function () {
             return fetchJson('/api/properties/llm-status');
         },
-        getSuggestions: function () {
-            return fetchJson('/api/properties/suggestions');
+        getSuggestions: function (mode) {
+            const qs = mode ? ('?mode=' + encodeURIComponent(mode)) : '';
+            return fetchJson('/api/properties/suggestions' + qs);
+        },
+        geocodePostcode: function (q, scotlandOnly) {
+            const params = new URLSearchParams();
+            params.set('q', q || '');
+            if (scotlandOnly) params.set('scotlandOnly', 'true');
+            return fetchJson('/api/properties/geocode?' + params.toString());
         },
         getLogs: function (lines) {
             return fetchJson('/api/properties/logs?lines=' + (lines || 220));

@@ -4,7 +4,7 @@
 .DESCRIPTION
     Compatible with Windows PowerShell 5.1 and PowerShell 7+.
     Creates or updates a Private-profile-only inbound rule so phones on the same home Wi-Fi
-    can open the Glasgow Property AI Agent without exposing Public networks.
+    can open Scotland Properties without exposing Public networks.
 #>
 
 $ErrorActionPreference = "Stop"
@@ -31,7 +31,7 @@ if (-not $isAdmin) {
     exit 1
 }
 
-$ruleName = "Glasgow Property AI Agent (LAN 8080)"
+$ruleName = "Scotland Properties (LAN 8080)"
 Write-Host ""
 Write-Host "[+] Checking Windows network profile (Wi-Fi / Ethernet)..." -ForegroundColor Cyan
 
@@ -75,7 +75,7 @@ New-NetFirewallRule `
     -Profile Private `
     -RemoteAddress LocalSubnet `
     -Enabled True `
-    -Description "Allows devices on your trusted Private Wi-Fi/LAN subnet to access Glasgow Property AI Agent on port 8080." | Out-Null
+    -Description "Allows devices on your trusted Private Wi-Fi/LAN subnet to access Scotland Properties on port 8080." | Out-Null
 
 Write-Host "[OK] Firewall rule created: '$ruleName' (Private / LocalSubnet / TCP 8080)." -ForegroundColor Green
 

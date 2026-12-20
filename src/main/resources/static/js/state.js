@@ -1,8 +1,10 @@
 /**
- * Shared frontend state factories and constants for Glasgow Property AI Agent (REF-06, SIMP-05, Phase 3).
+ * Shared frontend state factories and constants for Scotland Properties (REF-06, SIMP-05, Phase 3).
  */
 window.PropertyAgentState = (function () {
-    const ALL_PROPERTY_TYPES = ['Detached', 'Semi-Detached', 'Terraced', 'Bungalow', 'Flat'];
+    const ALL_PROPERTY_TYPES = ['Detached', 'Cottage', 'Farmhouse', 'Bungalow', 'Semi-Detached', 'Terraced', 'Flat'];
+    const COMMUTER_DEFAULT_PROPERTY_TYPES = ['Detached', 'Semi-Detached', 'Bungalow'];
+    const RURAL_DEFAULT_PROPERTY_TYPES = ['Detached', 'Cottage', 'Farmhouse', 'Bungalow'];
 
     const ALL_TRANSPORT_MODES = [
         { id: 'Train', label: '🚆 Train' },
@@ -32,6 +34,18 @@ window.PropertyAgentState = (function () {
 
     function createResetCriteria() {
         return createInitialCriteria();
+    }
+
+    function createRuralCriteria() {
+        return [
+            { rule: 'Substantial land or plenty of outdoor space (>= 0.5 acres / extensive grounds)', priority: 'MUST_HAVE' },
+            { rule: 'Secluded / quiet rural setting with countryside views', priority: 'HIGH' },
+            { rule: 'Gated entrance or private walled grounds', priority: 'MEDIUM' },
+            { rule: 'Outbuildings, barn, stables or workshop', priority: 'MEDIUM' },
+            { rule: 'Private driveway for 2+ cars', priority: 'HIGH' },
+            { rule: 'Wood-burning stove / log burner or Aga', priority: 'NICE_TO_HAVE' },
+            { rule: 'Dedicated home office / study', priority: 'MEDIUM' }
+        ];
     }
 
     /**
@@ -139,6 +153,11 @@ window.PropertyAgentState = (function () {
             maxUpfrontCashGbp: 0,
             // FEAT-05: Buyer Workflow Tab ("ALL", "SHORTLISTED", "HIDDEN")
             workflowFilter: 'ALL',
+            // Quiet Life & Country mode ("COMMUTER" or "RURAL_QUIET")
+            searchMode: 'COMMUTER',
+            minPlotAcres: 0,
+            requireSubstantialLand: false,
+            requireGated: false,
             dynamicCriteria: createInitialCriteria()
         };
     }
@@ -156,27 +175,66 @@ window.PropertyAgentState = (function () {
             : baseKey;
     }
 
-    const CHAT_MESSAGES_STORAGE_KEY = 'glasgow_property_chat_messages_v1';
-    const CHAT_DETAILS_STORAGE_KEY = 'glasgow_property_chat_show_details_v1';
-    const THEME_STORAGE_KEY = 'glasgow_property_theme_v1';
-    const PAGE_SIZE_STORAGE_KEY = 'glasgow_property_page_size_v1';
+    const CHAT_MESSAGES_STORAGE_KEY = 'scotland_properties_chat_messages_v1';
+    const CHAT_DETAILS_STORAGE_KEY = 'scotland_properties_chat_show_details_v1';
+    const THEME_STORAGE_KEY = 'scotland_properties_theme_v1';
+    const PAGE_SIZE_STORAGE_KEY = 'scotland_properties_page_size_v1';
     const ALLOWED_PAGE_SIZES = [10, 20, 50, 100];
-    const FILTERS_STORAGE_KEY = 'glasgow_property_filters_v1';
-    const PANES_STORAGE_KEY = 'glasgow_property_panes_v1';
+    const FILTERS_STORAGE_KEY = 'scotland_properties_filters_v1';
+    const MODE_PROFILES_STORAGE_KEY = 'scotland_properties_mode_profiles_v1';
+    const PANES_STORAGE_KEY = 'scotland_properties_panes_v2';
+
+    const LEGACY_KEYS = {
+        scotland_properties_chat_messages_v1: 'glasgow_property_chat_messages_v1',
+        scotland_properties_chat_show_details_v1: 'glasgow_property_chat_show_details_v1',
+        scotland_properties_theme_v1: 'glasgow_property_theme_v1',
+        scotland_properties_page_size_v1: 'glasgow_property_page_size_v1',
+        scotland_properties_filters_v1: 'glasgow_property_filters_v1',
+        scotland_properties_mode_profiles_v1: 'glasgow_property_mode_profiles_v1',
+        scotland_properties_panes_v2: 'glasgow_property_panes_v2'
+    };
+
+    function readStorageWithLegacy(newKey, isScoped) {
+        if (!window.localStorage) return null;
+        const resolvedNew = isScoped ? scopedStorageKey(newKey) : newKey;
+        const val = window.localStorage.getItem(resolvedNew);
+        if (val !== null) return val;
+        const legacyBase = LEGACY_KEYS[newKey];
+        if (!legacyBase) return null;
+        const resolvedLegacy = isScoped ? scopedStorageKey(legacyBase) : legacyBase;
+        const legacyVal = window.localStorage.getItem(resolvedLegacy);
+        if (legacyVal !== null) {
+            try { window.localStorage.setItem(resolvedNew, legacyVal); } catch (e) {}
+            return legacyVal;
+        }
+        return null;
+    }
+    const RURAL_ONLY_PRESET_RULES = new Set([
+        'substantial land or plenty of outdoor space (>= 0.5 acres / extensive grounds)',
+        'secluded / quiet rural setting with countryside views',
+        'gated entrance or private walled grounds',
+        'gated entrance or electric private gates',
+        'outbuildings, barn, stables or workshop',
+        'wood-burning stove / log burner or aga'
+    ]);
+    const SHARED_RURAL_PRESET_RULES = new Set([
+        'private driveway for 2+ cars',
+        'dedicated home office / study'
+    ]);
     const DEFAULT_PANE_STATE = {
         sidebarCollapsed: false,
-        showCriteriaPane: true,
+        showCriteriaPane: false,
         showSuggestedChips: false,
         showScottishFinance: false,
         showTransitSection: true,
         showScrapeSection: false,
-        compactCards: false
+        compactCards: true
     };
     const MAX_PERSISTED_CHAT_MESSAGES = 20;
 
     function loadPersistedChatMessages() {
         try {
-            const raw = window.localStorage && window.localStorage.getItem(scopedStorageKey(CHAT_MESSAGES_STORAGE_KEY));
+            const raw = readStorageWithLegacy(CHAT_MESSAGES_STORAGE_KEY, true);
             if (!raw) return [];
             const parsed = JSON.parse(raw);
             if (!Array.isArray(parsed)) return [];
@@ -223,7 +281,7 @@ window.PropertyAgentState = (function () {
 
     function loadPersistedChatShowDetails() {
         try {
-            return window.localStorage && window.localStorage.getItem(scopedStorageKey(CHAT_DETAILS_STORAGE_KEY)) === 'true';
+            return readStorageWithLegacy(CHAT_DETAILS_STORAGE_KEY, true) === 'true';
         } catch (e) {
             return false;
         }
@@ -238,7 +296,7 @@ window.PropertyAgentState = (function () {
 
     function loadPersistedTheme() {
         try {
-            const saved = window.localStorage && window.localStorage.getItem(THEME_STORAGE_KEY);
+            const saved = readStorageWithLegacy(THEME_STORAGE_KEY, false);
             if (saved === 'dark' || saved === 'light') {
                 return saved;
             }
@@ -262,7 +320,7 @@ window.PropertyAgentState = (function () {
 
     function loadPersistedPageSize() {
         try {
-            const raw = window.localStorage && window.localStorage.getItem(scopedStorageKey(PAGE_SIZE_STORAGE_KEY));
+            const raw = readStorageWithLegacy(PAGE_SIZE_STORAGE_KEY, true);
             const parsed = parseInt(raw, 10);
             if (ALLOWED_PAGE_SIZES.includes(parsed)) {
                 return parsed;
@@ -284,7 +342,7 @@ window.PropertyAgentState = (function () {
     function loadPersistedPaneState() {
         const result = Object.assign({}, DEFAULT_PANE_STATE);
         try {
-            const raw = window.localStorage && window.localStorage.getItem(scopedStorageKey(PANES_STORAGE_KEY));
+            const raw = readStorageWithLegacy(PANES_STORAGE_KEY, true);
             if (!raw) return result;
             const parsed = JSON.parse(raw);
             if (parsed && typeof parsed === 'object') {
@@ -312,14 +370,17 @@ window.PropertyAgentState = (function () {
     function loadPersistedFilters() {
         const defaults = createInitialFilters();
         try {
-            const raw = window.localStorage && window.localStorage.getItem(scopedStorageKey(FILTERS_STORAGE_KEY));
+            const raw = readStorageWithLegacy(FILTERS_STORAGE_KEY, true);
             if (!raw) return defaults;
             const parsed = JSON.parse(raw);
             if (!parsed || typeof parsed !== 'object') return defaults;
             const merged = Object.assign({}, defaults);
-            const strKeys = ['portalProvider', 'centerLocation', 'secondCenterLocation', 'workflowFilter'];
+            const strKeys = ['portalProvider', 'centerLocation', 'secondCenterLocation', 'workflowFilter', 'searchMode'];
             for (const k of strKeys) {
                 if (typeof parsed[k] === 'string') merged[k] = parsed[k];
+            }
+            if (!['COMMUTER', 'RURAL_QUIET'].includes(merged.searchMode)) {
+                merged.searchMode = 'COMMUTER';
             }
             if (!['rightmove', 'onthemarket', 'all'].includes(merged.portalProvider)) {
                 merged.portalProvider = defaults.portalProvider;
@@ -335,7 +396,8 @@ window.PropertyAgentState = (function () {
                 maxDoorToCentralCommuteMins: [5, 240],
                 maxSecondCommuteMins: [5, 240],
                 depositPct: [0, 100],
-                maxUpfrontCashGbp: [0, 10000000]
+                maxUpfrontCashGbp: [0, 10000000],
+                minPlotAcres: [0, 500]
             };
             for (const [k, [minV, maxV]] of Object.entries(numBounds)) {
                 if (typeof parsed[k] === 'number' && Number.isFinite(parsed[k])) {
@@ -347,7 +409,7 @@ window.PropertyAgentState = (function () {
             } else if (typeof parsed.offersOverPremiumPct === 'number' && Number.isFinite(parsed.offersOverPremiumPct)) {
                 merged.offersOverPremiumPct = Math.min(50, Math.max(-20, parsed.offersOverPremiumPct));
             }
-            const boolKeys = ['requireFreeStationParking', 'requireStepFreeCategoryA', 'firstTimeBuyer', 'additionalDwelling'];
+            const boolKeys = ['requireFreeStationParking', 'requireStepFreeCategoryA', 'firstTimeBuyer', 'additionalDwelling', 'requireSubstantialLand', 'requireGated'];
             for (const k of boolKeys) {
                 if (typeof parsed[k] === 'boolean') merged[k] = parsed[k];
             }
@@ -387,6 +449,137 @@ window.PropertyAgentState = (function () {
             if (window.localStorage) {
                 window.localStorage.removeItem(scopedStorageKey(FILTERS_STORAGE_KEY));
             }
+        } catch (e) {}
+    }
+
+    function normalizeModeKey(mode) {
+        return String(mode || '').trim().toUpperCase() === 'RURAL_QUIET' ? 'RURAL_QUIET' : 'COMMUTER';
+    }
+
+    function sanitizeCriteriaArray(list) {
+        if (!Array.isArray(list)) return [];
+        return list
+            .filter(c => c && typeof c.rule === 'string' && c.rule.trim())
+            .map(c => ({
+                rule: c.rule.trim(),
+                priority: ['MUST_HAVE', 'HIGH', 'MEDIUM', 'NICE_TO_HAVE'].includes(c.priority) ? c.priority : 'HIGH'
+            }));
+    }
+
+    function stripLeakedRuralPresetCriteria(criteria) {
+        const list = sanitizeCriteriaArray(criteria);
+        let removedAny = false;
+        const cleaned = list.filter(c => {
+            const lower = c.rule.toLowerCase();
+            if (RURAL_ONLY_PRESET_RULES.has(lower)) {
+                removedAny = true;
+                return false;
+            }
+            return true;
+        });
+        const onlySharedLeft = cleaned.length > 0
+            && cleaned.every(c => SHARED_RURAL_PRESET_RULES.has(c.rule.toLowerCase()));
+        if (!removedAny && !onlySharedLeft) {
+            return { criteria: list, changed: false };
+        }
+        if (onlySharedLeft || cleaned.length === 0) {
+            return {
+                criteria: createInitialCriteria(),
+                changed: true
+            };
+        }
+        return {
+            criteria: cleaned,
+            changed: true
+        };
+    }
+
+    function loadAllModeProfiles() {
+        try {
+            const raw = readStorageWithLegacy(MODE_PROFILES_STORAGE_KEY, true);
+            if (!raw) return {};
+            const parsed = JSON.parse(raw);
+            return (parsed && typeof parsed === 'object') ? parsed : {};
+        } catch (e) {
+            return {};
+        }
+    }
+
+    function loadModeProfile(mode) {
+        const key = normalizeModeKey(mode);
+        const all = loadAllModeProfiles();
+        const entry = all && all[key];
+        if (!entry || typeof entry !== 'object') return null;
+        const propertyTypes = Array.isArray(entry.propertyTypes)
+            ? entry.propertyTypes.filter(t => ALL_PROPERTY_TYPES.includes(t))
+            : null;
+        const dynamicCriteria = Array.isArray(entry.dynamicCriteria)
+            ? sanitizeCriteriaArray(entry.dynamicCriteria)
+            : null;
+        const centerLocation = (typeof entry.centerLocation === 'string' && entry.centerLocation.trim())
+            ? entry.centerLocation.trim()
+            : '';
+        const radiusMiles = (typeof entry.radiusMiles === 'number' && Number.isFinite(entry.radiusMiles))
+            ? Math.min(50, Math.max(0.5, entry.radiusMiles))
+            : null;
+        const minPlotAcres = (typeof entry.minPlotAcres === 'number' && Number.isFinite(entry.minPlotAcres))
+            ? Math.min(500, Math.max(0, entry.minPlotAcres))
+            : 0;
+        const requireSubstantialLand = typeof entry.requireSubstantialLand === 'boolean' ? entry.requireSubstantialLand : false;
+        const requireGated = typeof entry.requireGated === 'boolean' ? entry.requireGated : false;
+        return {
+            propertyTypes,
+            dynamicCriteria,
+            centerLocation,
+            radiusMiles,
+            minPlotAcres,
+            requireSubstantialLand,
+            requireGated
+        };
+    }
+
+    function saveModeProfile(mode, profile) {
+        try {
+            if (!window.localStorage || !profile || typeof profile !== 'object') return;
+            const key = normalizeModeKey(mode);
+            const all = loadAllModeProfiles();
+            const existing = (all && all[key] && typeof all[key] === 'object') ? all[key] : {};
+            const saved = {
+                propertyTypes: Array.isArray(profile.propertyTypes)
+                    ? profile.propertyTypes.filter(t => ALL_PROPERTY_TYPES.includes(t))
+                    : (Array.isArray(existing.propertyTypes)
+                        ? existing.propertyTypes.filter(t => ALL_PROPERTY_TYPES.includes(t))
+                        : (key === 'RURAL_QUIET' ? [...RURAL_DEFAULT_PROPERTY_TYPES] : [...COMMUTER_DEFAULT_PROPERTY_TYPES])),
+                dynamicCriteria: Array.isArray(profile.dynamicCriteria)
+                    ? sanitizeCriteriaArray(profile.dynamicCriteria)
+                    : (Array.isArray(existing.dynamicCriteria) ? sanitizeCriteriaArray(existing.dynamicCriteria) : [])
+            };
+            const center = (typeof profile.centerLocation === 'string' && profile.centerLocation.trim())
+                ? profile.centerLocation.trim()
+                : ((typeof existing.centerLocation === 'string' && existing.centerLocation.trim()) ? existing.centerLocation.trim() : '');
+            if (center) {
+                saved.centerLocation = center;
+            }
+            if (typeof profile.radiusMiles === 'number' && Number.isFinite(profile.radiusMiles)) {
+                saved.radiusMiles = Math.min(50, Math.max(0.5, profile.radiusMiles));
+            } else if (typeof existing.radiusMiles === 'number' && Number.isFinite(existing.radiusMiles)) {
+                saved.radiusMiles = Math.min(50, Math.max(0.5, existing.radiusMiles));
+            }
+            if (key === 'RURAL_QUIET') {
+                if (typeof profile.minPlotAcres === 'number' && Number.isFinite(profile.minPlotAcres)) {
+                    saved.minPlotAcres = Math.min(500, Math.max(0, profile.minPlotAcres));
+                } else if (typeof existing.minPlotAcres === 'number' && Number.isFinite(existing.minPlotAcres)) {
+                    saved.minPlotAcres = Math.min(500, Math.max(0, existing.minPlotAcres));
+                }
+                saved.requireSubstantialLand = typeof profile.requireSubstantialLand === 'boolean'
+                    ? profile.requireSubstantialLand
+                    : Boolean(existing.requireSubstantialLand);
+                saved.requireGated = typeof profile.requireGated === 'boolean'
+                    ? profile.requireGated
+                    : Boolean(existing.requireGated);
+            }
+            all[key] = saved;
+            window.localStorage.setItem(scopedStorageKey(MODE_PROFILES_STORAGE_KEY), JSON.stringify(all));
         } catch (e) {}
     }
 
@@ -454,6 +647,18 @@ window.PropertyAgentState = (function () {
         if (typeof prefs.maxUpfrontCashGbp === 'number' && Number.isFinite(prefs.maxUpfrontCashGbp)) {
             target.maxUpfrontCashGbp = Math.min(10000000, Math.max(0, prefs.maxUpfrontCashGbp));
         }
+        if (typeof prefs.searchMode === 'string') {
+            target.searchMode = prefs.searchMode.toUpperCase() === 'RURAL_QUIET' ? 'RURAL_QUIET' : 'COMMUTER';
+        }
+        if (typeof prefs.minPlotAcres === 'number' && Number.isFinite(prefs.minPlotAcres)) {
+            target.minPlotAcres = Math.min(500, Math.max(0, prefs.minPlotAcres));
+        }
+        if (typeof prefs.requireSubstantialLand === 'boolean') {
+            target.requireSubstantialLand = prefs.requireSubstantialLand;
+        }
+        if (typeof prefs.requireGated === 'boolean') {
+            target.requireGated = prefs.requireGated;
+        }
         if (Array.isArray(prefs.dynamicCriteria)) {
             target.dynamicCriteria = prefs.dynamicCriteria
                 .filter(c => c && typeof c.rule === 'string' && c.rule.trim())
@@ -468,12 +673,19 @@ window.PropertyAgentState = (function () {
 
     return {
         ALL_PROPERTY_TYPES: ALL_PROPERTY_TYPES,
+        COMMUTER_DEFAULT_PROPERTY_TYPES: COMMUTER_DEFAULT_PROPERTY_TYPES,
+        RURAL_DEFAULT_PROPERTY_TYPES: RURAL_DEFAULT_PROPERTY_TYPES,
         ALL_TRANSPORT_MODES: ALL_TRANSPORT_MODES,
         VIEWING_STATUS_OPTIONS: VIEWING_STATUS_OPTIONS,
         ALLOWED_PAGE_SIZES: ALLOWED_PAGE_SIZES,
+        RURAL_ONLY_PRESET_RULES: RURAL_ONLY_PRESET_RULES,
         setActiveUserId: setActiveUserId,
+        stripLeakedRuralPresetCriteria: stripLeakedRuralPresetCriteria,
+        loadModeProfile: loadModeProfile,
+        saveModeProfile: saveModeProfile,
         createInitialCriteria: createInitialCriteria,
         createResetCriteria: createResetCriteria,
+        createRuralCriteria: createRuralCriteria,
         createDefaultScrapeJob: createDefaultScrapeJob,
         createDefaultQueueStats: createDefaultQueueStats,
         createDefaultCurrentUser: createDefaultCurrentUser,

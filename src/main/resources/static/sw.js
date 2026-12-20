@@ -1,7 +1,10 @@
-const CACHE_NAME = 'glasgow-homes-shell-v1';
+const CACHE_NAME = 'scotland-properties-shell-v8';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
+  '/css/ui-polish.css?v=4',
+  '/css/dark-mode.css?v=4',
+  '/css/card-carousel.css?v=1',
   '/manifest.json',
   '/img/icon.svg',
   '/img/icon-192.png',
@@ -28,7 +31,7 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  if (url.pathname.startsWith('/api/')) {
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/property-media/')) {
     event.respondWith(fetch(req));
     return;
   }

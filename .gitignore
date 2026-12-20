@@ -21,3 +21,7 @@ logFile_IS_UNDEFINED
 *.gguf
 *.bin
 
+### Local secrets & Cloudflare Tunnel config (never commit) ###
+*.local.properties
+cloudflare-tunnel.local.properties
+

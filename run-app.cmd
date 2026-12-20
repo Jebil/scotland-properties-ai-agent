@@ -1,16 +1,16 @@
 @echo off
 :: ============================================================================
-:: Glasgow Property AI Agent - One-Click Launcher
+:: Scotland Properties - One-Click Launcher
 :: Runs the PowerShell launcher with ExecutionPolicy Bypass
 :: ============================================================================
-title Glasgow Property AI Agent Launcher
+title Scotland Properties Launcher
 setlocal EnableDelayedExpansion
 
 set "SCRIPT_DIR=%~dp0"
 set "PS_SCRIPT=%SCRIPT_DIR%run-app.ps1"
 
 if not exist "!PS_SCRIPT!" (
-    set "PS_SCRIPT=C:\Dev\glasgow-property-ai-agent\run-app.ps1"
+    set "PS_SCRIPT=C:\Dev\scotland-properties-ai-agent\run-app.ps1"
 )
 
 if not exist "!PS_SCRIPT!" (

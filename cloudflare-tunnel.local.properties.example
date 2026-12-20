@@ -1,0 +1,14 @@
+# Local Cloudflare Named Tunnel & Auth settings (GIT-IGNORED - never commit!)
+# Leave tunnel.token blank to fall back to a temporary free Quick Tunnel (*.trycloudflare.com).
+tunnel.token=
+public.hostname=homes.jebilkuruvila.stream
+public.url=https://homes.jebilkuruvila.stream
+
+# Strong local login passcode for public access (overrides default 2026)
+local.admin.password=
+
+# Optional: Cloudflare Zero Trust Access (Email OTP / Google login)
+cf.access.enabled=false
+cf.access.team-domain=
+cf.access.aud=
+cf.access.admin-emails=

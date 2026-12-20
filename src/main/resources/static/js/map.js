@@ -1,10 +1,10 @@
 /**
- * FEAT-02: Zero-API-Key Offline Interactive Greater Glasgow Rail, SPT Subway & Property Score Map.
- * Renders equirectangular/cosine-scaled Mercator canvas at 55.86°N with Pointer pan & pinch-zoom,
- * mouse-wheel zoom, hover tooltips, ScotRail corridor lines + 143 stations, 15-stop SPT Subway loop,
+ * FEAT-02: Zero-API-Key Offline Interactive Scotland Rail, SPT Subway & Property Score Map.
+ * Renders equirectangular/cosine-scaled Mercator canvas with Pointer pan & pinch-zoom,
+ * mouse-wheel zoom, hover tooltips, ScotRail corridor lines + 194 stations, 15-stop SPT Subway loop,
  * search radius circle, Partner A & Partner B target pins, and scored 0-100 property pins.
  */
-window.GlasgowTransitMap = (function () {
+window.ScotlandTransitMap = (function () {
     const REF_LAT_RAD = (55.86 * Math.PI) / 180.0;
     const COS_LAT = Math.cos(REF_LAT_RAD); // ~0.561 at Glasgow latitude
     const MILES_PER_DEG_LAT = 69.05;
@@ -59,6 +59,7 @@ window.GlasgowTransitMap = (function () {
             lastMouseY: 0,
             hoverItem: null,
             selectedListingId: null,
+            hoveredListingId: null,
             layers: {
                 rail: true,
                 subway: true,
@@ -98,8 +99,20 @@ window.GlasgowTransitMap = (function () {
             return [55.8591, -4.2581];
         }
 
+        function dynamicMilesPerDegLon() {
+            const lat = Number.isFinite(state.centerLat) ? state.centerLat : 55.86;
+            const cosLat = Math.max(0.35, Math.cos((lat * Math.PI) / 180.0));
+            return MILES_PER_DEG_LAT * cosLat;
+        }
+
+        function haversineApproxMiles(lat1, lon1, lat2, lon2) {
+            const dLat = (lat2 - lat1) * MILES_PER_DEG_LAT;
+            const dLon = (lon2 - lon1) * dynamicMilesPerDegLon();
+            return Math.sqrt(dLat * dLat + dLon * dLon);
+        }
+
         function project(lat, lon, width, height) {
-            const dxMiles = (lon - state.centerLon) * MILES_PER_DEG_LON;
+            const dxMiles = (lon - state.centerLon) * dynamicMilesPerDegLon();
             const dyMiles = (lat - state.centerLat) * MILES_PER_DEG_LAT;
             return {
                 x: width * 0.5 + dxMiles * state.pixelsPerMile,
@@ -112,7 +125,7 @@ window.GlasgowTransitMap = (function () {
             const dyMiles = (height * 0.5 - y) / state.pixelsPerMile;
             return {
                 lat: state.centerLat + dyMiles / MILES_PER_DEG_LAT,
-                lon: state.centerLon + dxMiles / MILES_PER_DEG_LON
+                lon: state.centerLon + dxMiles / dynamicMilesPerDegLon()
             };
         }
 
@@ -211,23 +224,28 @@ window.GlasgowTransitMap = (function () {
                     ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke();
                 }
 
-                // 2. River Clyde geographic orientation ribbon
-                ctx.beginPath();
-                RIVER_CLYDE_TRACE.forEach(([la, lo], idx) => {
-                    const pt = project(la, lo, width, height);
-                    if (idx === 0) ctx.moveTo(pt.x, pt.y);
-                    else ctx.lineTo(pt.x, pt.y);
-                });
-                ctx.strokeStyle = 'rgba(56, 189, 248, 0.22)';
-                ctx.lineWidth = Math.max(3, Math.min(10, state.pixelsPerMile * 0.32));
-                ctx.lineCap = 'round';
-                ctx.lineJoin = 'round';
-                ctx.stroke();
+                const cCoords = safeCenterCoords();
+                const distFromGlasgow = haversineApproxMiles(cCoords[0], cCoords[1], 55.8591, -4.2581);
+                const isOuterRuralView = (state.filters && state.filters.searchMode === 'RURAL_QUIET') || distFromGlasgow > 25.0;
+
+                // 2. River Clyde geographic orientation ribbon (shown around Greater Glasgow)
+                if (!isOuterRuralView) {
+                    ctx.beginPath();
+                    RIVER_CLYDE_TRACE.forEach(([la, lo], idx) => {
+                        const pt = project(la, lo, width, height);
+                        if (idx === 0) ctx.moveTo(pt.x, pt.y);
+                        else ctx.lineTo(pt.x, pt.y);
+                    });
+                    ctx.strokeStyle = 'rgba(56, 189, 248, 0.22)';
+                    ctx.lineWidth = Math.max(3, Math.min(10, state.pixelsPerMile * 0.32));
+                    ctx.lineCap = 'round';
+                    ctx.lineJoin = 'round';
+                    ctx.stroke();
+                }
 
                 hitTargets = [];
 
                 // 3. Search Radius Circle around Partner A Target
-                const cCoords = safeCenterCoords();
                 const centerPt = project(cCoords[0], cCoords[1], width, height);
                 if (state.layers.radius && (Number(state.filters.radiusMiles) || 0) > 0) {
                     const radiusPx = state.filters.radiusMiles * state.pixelsPerMile;
@@ -356,7 +374,7 @@ window.GlasgowTransitMap = (function () {
                 }
 
                 // 6. SPT Glasgow Subway Circle (15 stations in loop)
-                if (state.layers.subway && Array.isArray(state.mapData.subwayHubs) && state.mapData.subwayHubs.length > 0) {
+                if (!isOuterRuralView && state.layers.subway && Array.isArray(state.mapData.subwayHubs) && state.mapData.subwayHubs.length > 0) {
                     const hubs = state.mapData.subwayHubs.filter(h => h && isValidCoord(h.lat, h.lon));
                     if (hubs.length > 0) {
                         ctx.beginPath();
@@ -438,16 +456,19 @@ window.GlasgowTransitMap = (function () {
 
                     const score = Number(prop.overallScore || 0);
                     const isSelected = prop.listingId === state.selectedListingId;
+                    const isHovered = prop.listingId === state.hoveredListingId;
                     const isShortlisted = !!(prop.workflow && prop.workflow.shortlisted);
                     const fill = score >= 85
                         ? '#10b981'
                         : (score >= 70 ? '#6366f1' : '#f59e0b');
-                    const radius = isSelected ? 12.5 : (isShortlisted ? 10.5 : 9.0);
+                    const radius = isSelected ? 12.5 : (isHovered ? 12.0 : (isShortlisted ? 10.5 : 9.0));
 
-                    if (isSelected || isShortlisted) {
+                    if (isSelected || isHovered || isShortlisted) {
                         ctx.beginPath();
                         ctx.arc(pt.x, pt.y, radius + 4, 0, Math.PI * 2);
-                        ctx.fillStyle = isSelected ? 'rgba(52, 211, 153, 0.32)' : 'rgba(251, 191, 36, 0.30)';
+                        ctx.fillStyle = isSelected
+                            ? 'rgba(52, 211, 153, 0.32)'
+                            : (isHovered ? 'rgba(56, 189, 248, 0.42)' : 'rgba(251, 191, 36, 0.30)');
                         ctx.fill();
                     }
 
@@ -455,8 +476,8 @@ window.GlasgowTransitMap = (function () {
                     ctx.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
                     ctx.fillStyle = fill;
                     ctx.fill();
-                    ctx.lineWidth = isSelected ? 2.5 : (isShortlisted ? 2.2 : 1.5);
-                    ctx.strokeStyle = isShortlisted ? '#fde047' : '#ffffff';
+                    ctx.lineWidth = (isSelected || isHovered) ? 2.5 : (isShortlisted ? 2.2 : 1.5);
+                    ctx.strokeStyle = isHovered && !isSelected ? '#38bdf8' : (isShortlisted ? '#fde047' : '#ffffff');
                     ctx.stroke();
 
                     ctx.fillStyle = '#ffffff';
@@ -776,6 +797,13 @@ window.GlasgowTransitMap = (function () {
                 state.hoverItem = null;
                 panToListing(listingId);
                 render();
+            },
+            highlightListing: function (listingId) {
+                const next = listingId || null;
+                if (state.hoveredListingId !== next) {
+                    state.hoveredListingId = next;
+                    render();
+                }
             },
             setLayers: function (layers) {
                 state.layers = Object.assign({}, state.layers, layers);

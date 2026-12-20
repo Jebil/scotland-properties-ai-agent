@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "Glasgow Property AI Agent",
-  "short_name": "Glasgow Homes",
-  "description": "Glasgow Commuter, Transit, Home Report & Family Layout AI Property Ranker",
+  "name": "Scotland Properties — AI Property Ranker",
+  "short_name": "Scotland Properties",
+  "description": "Scotland-wide Commuter, Quiet Life, ScotRail Transit, Home Report & AI Property Ranker",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

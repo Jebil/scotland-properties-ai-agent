@@ -1,0 +1,736 @@
+package com.scotland.propertyagent.service.app;
+
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.scotland.propertyagent.entity.UserPreferencesEntity;
+import com.scotland.propertyagent.entity.UserSavedStationEntity;
+import com.scotland.propertyagent.model.SearchFilterRequest;
+import com.scotland.propertyagent.model.SearchFilterRequest.CriterionWeight;
+import com.scotland.propertyagent.repository.UserPreferencesRepository;
+import com.scotland.propertyagent.repository.UserSavedStationRepository;
+import com.scotland.propertyagent.security.CurrentUser;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Milestone 2: Manages per-user persisted search preferences and multiple saved target stations
+ * (with one atomic default per user), plus in-memory fallbacks for unit tests without PostgreSQL.
+ */
+@Slf4j
+@Service
+public class UserProfileService {
+
+    private static final int MAX_SAVED_STATIONS_PER_USER = 25;
+    private static final Set<String> VALID_PROPERTY_TYPES = Set.of(
+        "Detached", "Semi-Detached", "Terraced", "Bungalow", "Flat", "Cottage", "Farmhouse"
+    );
+    private static final Set<String> VALID_TRANSPORT_MODES = Set.of("Train", "Subway", "Bus");
+    private static final Set<String> VALID_PORTAL_PROVIDERS = Set.of("rightmove", "onthemarket", "all");
+    private static final List<String> DEFAULT_PROPERTY_TYPES = List.of("Detached", "Semi-Detached", "Bungalow");
+    private static final List<String> DEFAULT_TRANSPORT_MODES = List.of("Train", "Subway", "Bus");
+
+    public record UserPreferencesDto(
+        @Size(max = 128) String centerLocation,
+        @DecimalMin("0.5") @DecimalMax("50.0") Double radiusMiles,
+        @Min(5) @Max(240) Integer maxDoorToCentralCommuteMins,
+        List<String> transportModes,
+        @Min(0) @Max(60) Integer minServicesPerHour,
+        @Size(max = 128) String secondCenterLocation,
+        @Min(5) @Max(240) Integer maxSecondCommuteMins,
+        List<String> secondTransportModes,
+        @Min(0) @Max(10_000_000) Integer maxPrice,
+        @Min(0) @Max(15) Integer minBedrooms,
+        List<String> propertyTypes,
+        @Size(max = 32) String portalProvider,
+        Boolean requireFreeStationParking,
+        Boolean requireStepFreeCategoryA,
+        @Min(-20) @Max(50) Integer offersOverPremiumPct,
+        @Min(0) @Max(100) Integer depositPct,
+        Boolean firstTimeBuyer,
+        Boolean additionalDwelling,
+        @Min(0) @Max(10_000_000) Integer maxUpfrontCashGbp,
+        @Size(max = 25) List<@Valid CriterionWeight> dynamicCriteria,
+        @Size(max = 16) String theme,
+        Boolean customized,
+        @Size(max = 32) String searchMode,
+        @DecimalMin("0.0") @DecimalMax("500.0") Double minPlotAcres,
+        Boolean requireSubstantialLand,
+        Boolean requireGated,
+        @Size(max = 25) List<@Valid CriterionWeight> commuterCriteria,
+        @Size(max = 25) List<@Valid CriterionWeight> ruralCriteria
+    ) {
+        @JsonCreator(mode = JsonCreator.Mode.PROPERTIES)
+        public UserPreferencesDto {
+            if (customized == null) {
+                customized = false;
+            }
+            if (searchMode == null || searchMode.isBlank()) {
+                searchMode = "COMMUTER";
+            } else {
+                searchMode = "RURAL_QUIET".equalsIgnoreCase(searchMode.trim()) ? "RURAL_QUIET" : "COMMUTER";
+            }
+            if (minPlotAcres == null || !Double.isFinite(minPlotAcres) || minPlotAcres < 0.0) {
+                minPlotAcres = 0.0;
+            }
+            if (requireSubstantialLand == null) {
+                requireSubstantialLand = false;
+            }
+            if (requireGated == null) {
+                requireGated = false;
+            }
+        }
+
+        public UserPreferencesDto(
+                String centerLocation,
+                Double radiusMiles,
+                Integer maxDoorToCentralCommuteMins,
+                List<String> transportModes,
+                Integer minServicesPerHour,
+                String secondCenterLocation,
+                Integer maxSecondCommuteMins,
+                List<String> secondTransportModes,
+                Integer maxPrice,
+                Integer minBedrooms,
+                List<String> propertyTypes,
+                String portalProvider,
+                Boolean requireFreeStationParking,
+                Boolean requireStepFreeCategoryA,
+                Integer offersOverPremiumPct,
+                Integer depositPct,
+                Boolean firstTimeBuyer,
+                Boolean additionalDwelling,
+                Integer maxUpfrontCashGbp,
+                List<CriterionWeight> dynamicCriteria,
+                String theme,
+                Boolean customized,
+                String searchMode,
+                Double minPlotAcres,
+                Boolean requireSubstantialLand,
+                Boolean requireGated) {
+            this(
+                centerLocation, radiusMiles, maxDoorToCentralCommuteMins, transportModes, minServicesPerHour,
+                secondCenterLocation, maxSecondCommuteMins, secondTransportModes, maxPrice, minBedrooms,
+                propertyTypes, portalProvider, requireFreeStationParking, requireStepFreeCategoryA,
+                offersOverPremiumPct, depositPct, firstTimeBuyer, additionalDwelling, maxUpfrontCashGbp,
+                dynamicCriteria, theme, customized, searchMode, minPlotAcres, requireSubstantialLand, requireGated,
+                null, null
+            );
+        }
+
+        public UserPreferencesDto(
+                String centerLocation,
+                Double radiusMiles,
+                Integer maxDoorToCentralCommuteMins,
+                List<String> transportModes,
+                Integer minServicesPerHour,
+                String secondCenterLocation,
+                Integer maxSecondCommuteMins,
+                List<String> secondTransportModes,
+                Integer maxPrice,
+                Integer minBedrooms,
+                List<String> propertyTypes,
+                String portalProvider,
+                Boolean requireFreeStationParking,
+                Boolean requireStepFreeCategoryA,
+                Integer offersOverPremiumPct,
+                Integer depositPct,
+                Boolean firstTimeBuyer,
+                Boolean additionalDwelling,
+                Integer maxUpfrontCashGbp,
+                List<CriterionWeight> dynamicCriteria,
+                String theme,
+                Boolean customized) {
+            this(
+                centerLocation, radiusMiles, maxDoorToCentralCommuteMins, transportModes, minServicesPerHour,
+                secondCenterLocation, maxSecondCommuteMins, secondTransportModes, maxPrice, minBedrooms,
+                propertyTypes, portalProvider, requireFreeStationParking, requireStepFreeCategoryA,
+                offersOverPremiumPct, depositPct, firstTimeBuyer, additionalDwelling, maxUpfrontCashGbp,
+                dynamicCriteria, theme, customized, "COMMUTER", 0.0, false, false, null, null
+            );
+        }
+
+        public static UserPreferencesDto defaults() {
+            return new UserPreferencesDto(
+                "Glasgow Central",
+                15.0,
+                45,
+                DEFAULT_TRANSPORT_MODES,
+                2,
+                "",
+                45,
+                DEFAULT_TRANSPORT_MODES,
+                500_000,
+                1,
+                DEFAULT_PROPERTY_TYPES,
+                "rightmove",
+                false,
+                false,
+                null,
+                15,
+                false,
+                false,
+                0,
+                null,
+                "light",
+                false,
+                "COMMUTER",
+                0.0,
+                false,
+                false,
+                null,
+                null
+            );
+        }
+    }
+
+    public record SavedStationDto(
+        Long id,
+        String label,
+        String stationName,
+        List<String> transportModes,
+        int maxCommuteMins,
+        boolean isDefault,
+        int sortOrder,
+        Instant updatedAt
+    ) {}
+
+    public record SavedStationRequest(
+        @NotBlank(message = "Station label is required")
+        @Size(max = 64, message = "Label cannot exceed 64 characters")
+        String label,
+        @NotBlank(message = "Station or workplace name is required")
+        @Size(max = 128, message = "Station name cannot exceed 128 characters")
+        String stationName,
+        List<String> transportModes,
+        @Min(5) @Max(240)
+        Integer maxCommuteMins,
+        Boolean isDefault,
+        Integer sortOrder
+    ) {}
+
+    private final UserPreferencesRepository preferencesRepository;
+    private final UserSavedStationRepository stationRepository;
+    private final ObjectMapper objectMapper;
+
+    private final Map<String, UserPreferencesEntity> fallbackPreferences = new ConcurrentHashMap<>();
+    private final Map<String, List<UserSavedStationEntity>> fallbackStations = new ConcurrentHashMap<>();
+    private final AtomicLong fallbackStationIdSeq = new AtomicLong(1L);
+
+    public UserProfileService() {
+        this(null, null, new ObjectMapper());
+    }
+
+    @Autowired
+    public UserProfileService(
+            UserPreferencesRepository preferencesRepository,
+            UserSavedStationRepository stationRepository,
+            ObjectMapper objectMapper) {
+        this.preferencesRepository = preferencesRepository;
+        this.stationRepository = stationRepository;
+        this.objectMapper = objectMapper != null ? objectMapper : new ObjectMapper();
+    }
+
+    private static String normalizeUserId(String userId) {
+        return (userId == null || userId.isBlank()) ? CurrentUser.LOCAL_ADMIN_ID : userId.trim();
+    }
+
+    // ------------------------------------------------------------------ preferences
+
+    public UserPreferencesDto getPreferences(String userId) {
+        String uid = normalizeUserId(userId);
+        Optional<UserPreferencesEntity> found = preferencesRepository != null
+            ? preferencesRepository.findById(uid)
+            : Optional.ofNullable(fallbackPreferences.get(uid));
+
+        if (found.isPresent()) {
+            return toPreferencesDto(found.get(), true);
+        }
+
+        // Adopt default saved station as initial target if the user saved one first
+        UserPreferencesDto defaults = UserPreferencesDto.defaults();
+        Optional<SavedStationDto> defaultStation = listSavedStations(uid).stream()
+            .filter(SavedStationDto::isDefault)
+            .findFirst();
+        if (defaultStation.isPresent()) {
+            SavedStationDto st = defaultStation.get();
+            return new UserPreferencesDto(
+                st.stationName(),
+                defaults.radiusMiles(),
+                st.maxCommuteMins(),
+                st.transportModes(),
+                defaults.minServicesPerHour(),
+                defaults.secondCenterLocation(),
+                defaults.maxSecondCommuteMins(),
+                defaults.secondTransportModes(),
+                defaults.maxPrice(),
+                defaults.minBedrooms(),
+                defaults.propertyTypes(),
+                defaults.portalProvider(),
+                defaults.requireFreeStationParking(),
+                defaults.requireStepFreeCategoryA(),
+                defaults.offersOverPremiumPct(),
+                defaults.depositPct(),
+                defaults.firstTimeBuyer(),
+                defaults.additionalDwelling(),
+                defaults.maxUpfrontCashGbp(),
+                defaults.dynamicCriteria(),
+                defaults.theme(),
+                false
+            );
+        }
+        return defaults;
+    }
+
+    @Transactional
+    public UserPreferencesDto savePreferences(String userId, UserPreferencesDto req) {
+        if (req == null) {
+            throw new IllegalArgumentException("Preferences payload is required");
+        }
+        String uid = normalizeUserId(userId);
+        UserPreferencesDto defaults = UserPreferencesDto.defaults();
+
+        UserPreferencesEntity entity = (preferencesRepository != null
+            ? preferencesRepository.findById(uid).orElse(null)
+            : fallbackPreferences.get(uid));
+        if (entity == null) {
+            entity = new UserPreferencesEntity();
+            entity.setUserId(uid);
+        }
+
+        String center = cleanText(req.centerLocation(), 128);
+        entity.setCenterLocation(center.isEmpty() ? defaults.centerLocation() : center);
+
+        double radius = req.radiusMiles() != null && Double.isFinite(req.radiusMiles())
+            ? clampDouble(req.radiusMiles(), 0.5, 50.0)
+            : defaults.radiusMiles();
+        entity.setRadiusMiles(radius);
+
+        entity.setMaxDoorCommuteMins(clampInt(req.maxDoorToCentralCommuteMins(), defaults.maxDoorToCentralCommuteMins(), 5, 240));
+        entity.setTransportModesJson(toJson(sanitizeModes(req.transportModes(), true), "[\"Train\",\"Subway\",\"Bus\"]"));
+        entity.setMinServicesPerHour(clampInt(req.minServicesPerHour(), defaults.minServicesPerHour(), 0, 60));
+
+        entity.setSecondCenterLocation(cleanText(req.secondCenterLocation(), 128));
+        entity.setMaxSecondCommuteMins(clampInt(req.maxSecondCommuteMins(), defaults.maxSecondCommuteMins(), 5, 240));
+        entity.setSecondTransportModesJson(toJson(sanitizeModes(req.secondTransportModes(), true), "[\"Train\",\"Subway\",\"Bus\"]"));
+
+        entity.setMaxPrice(clampInt(req.maxPrice(), defaults.maxPrice(), 0, 10_000_000));
+        entity.setMinBedrooms(clampInt(req.minBedrooms(), defaults.minBedrooms(), 0, 15));
+        entity.setPropertyTypesJson(toJson(sanitizePropertyTypes(req.propertyTypes()), "[\"Detached\",\"Semi-Detached\",\"Bungalow\"]"));
+
+        String provider = cleanText(req.portalProvider(), 32).toLowerCase(Locale.ROOT);
+        entity.setPortalProvider(VALID_PORTAL_PROVIDERS.contains(provider) ? provider : defaults.portalProvider());
+
+        entity.setRequireFreeStationParking(Boolean.TRUE.equals(req.requireFreeStationParking()));
+        entity.setRequireStepFreeCategoryA(Boolean.TRUE.equals(req.requireStepFreeCategoryA()));
+
+        Integer uplift = req.offersOverPremiumPct();
+        entity.setOffersOverPremiumPct(uplift != null ? clampInt(uplift, 0, -20, 50) : null);
+        entity.setDepositPct(clampInt(req.depositPct(), defaults.depositPct(), 0, 100));
+
+        boolean ads = Boolean.TRUE.equals(req.additionalDwelling());
+        boolean ftb = !ads && Boolean.TRUE.equals(req.firstTimeBuyer());
+        entity.setAdditionalDwelling(ads);
+        entity.setFirstTimeBuyer(ftb);
+        entity.setMaxUpfrontCashGbp(clampInt(req.maxUpfrontCashGbp(), defaults.maxUpfrontCashGbp(), 0, 10_000_000));
+
+        String effectiveMode = "RURAL_QUIET".equalsIgnoreCase(cleanText(req.searchMode(), 32)) ? "RURAL_QUIET" : "COMMUTER";
+        if (req.commuterCriteria() != null) {
+            List<SearchFilterRequest.CriterionWeight> sanitizedCommuter = sanitizeCriteria(req.commuterCriteria());
+            entity.setCommuterCriteriaJson(toJson(sanitizedCommuter, "[]"));
+        }
+        if (req.ruralCriteria() != null) {
+            List<SearchFilterRequest.CriterionWeight> sanitizedRural = sanitizeCriteria(req.ruralCriteria());
+            entity.setRuralCriteriaJson(toJson(sanitizedRural, "[]"));
+        }
+        if (req.dynamicCriteria() != null) {
+            List<SearchFilterRequest.CriterionWeight> sanitized = sanitizeCriteria(req.dynamicCriteria());
+            String json = toJson(sanitized, "[]");
+            entity.setDynamicCriteriaJson(json);
+            if ("COMMUTER".equals(effectiveMode) && req.commuterCriteria() == null) {
+                entity.setCommuterCriteriaJson(json);
+            } else if ("RURAL_QUIET".equals(effectiveMode) && req.ruralCriteria() == null) {
+                entity.setRuralCriteriaJson(json);
+            }
+        }
+
+        String theme = cleanText(req.theme(), 16).toLowerCase(Locale.ROOT);
+        entity.setTheme("dark".equals(theme) ? "dark" : "light");
+        entity.setSearchMode(effectiveMode);
+        double minAcres = req.minPlotAcres() != null && Double.isFinite(req.minPlotAcres())
+            ? clampDouble(req.minPlotAcres(), 0.0, 500.0)
+            : 0.0;
+        entity.setMinPlotAcres(minAcres);
+        entity.setRequireSubstantialLand(Boolean.TRUE.equals(req.requireSubstantialLand()));
+        entity.setRequireGated(Boolean.TRUE.equals(req.requireGated()));
+        entity.setUpdatedAt(Instant.now());
+
+        if (preferencesRepository != null) {
+            return toPreferencesDto(preferencesRepository.save(entity), true);
+        }
+        fallbackPreferences.put(uid, entity);
+        return toPreferencesDto(entity, true);
+    }
+
+    // ------------------------------------------------------------------ saved target stations
+
+    public List<SavedStationDto> listSavedStations(String userId) {
+        String uid = normalizeUserId(userId);
+        if (stationRepository != null) {
+            return stationRepository.findByUserIdOrderByDefaultStationDescSortOrderAscIdAsc(uid)
+                .stream()
+                .map(this::toStationDto)
+                .toList();
+        }
+        List<UserSavedStationEntity> list = fallbackStations.getOrDefault(uid, List.of());
+        synchronized (list) {
+            return list.stream()
+                .sorted(Comparator.comparing(UserSavedStationEntity::isDefaultStation).reversed()
+                    .thenComparingInt(UserSavedStationEntity::getSortOrder)
+                    .thenComparing(UserSavedStationEntity::getId))
+                .map(this::toStationDto)
+                .toList();
+        }
+    }
+
+    @Transactional
+    public SavedStationDto createSavedStation(String userId, SavedStationRequest req) {
+        if (req == null) {
+            throw new IllegalArgumentException("Saved station payload is required");
+        }
+        String uid = normalizeUserId(userId);
+        long existingCount = stationRepository != null
+            ? stationRepository.countByUserId(uid)
+            : fallbackStations.getOrDefault(uid, List.of()).size();
+        if (existingCount >= MAX_SAVED_STATIONS_PER_USER) {
+            throw new IllegalArgumentException("Maximum of " + MAX_SAVED_STATIONS_PER_USER + " saved target stations reached.");
+        }
+
+        String label = cleanText(req.label(), 64);
+        String stationName = cleanText(req.stationName(), 128);
+        if (label.isEmpty() || stationName.isEmpty()) {
+            throw new IllegalArgumentException("Both label and stationName are required");
+        }
+        List<String> modes = sanitizeModes(req.transportModes(), false);
+        int maxMins = clampInt(req.maxCommuteMins(), 45, 5, 240);
+        boolean makeDefault = Boolean.TRUE.equals(req.isDefault()) || existingCount == 0;
+        int sortOrder = req.sortOrder() != null ? req.sortOrder() : (int) existingCount;
+        Instant now = Instant.now();
+
+        if (makeDefault) {
+            clearDefaultStation(uid, now);
+        }
+
+        UserSavedStationEntity entity = new UserSavedStationEntity();
+        entity.setUserId(uid);
+        entity.setLabel(label);
+        entity.setStationName(stationName);
+        entity.setTransportModes(String.join(",", modes));
+        entity.setMaxCommuteMins(maxMins);
+        entity.setDefaultStation(makeDefault);
+        entity.setSortOrder(sortOrder);
+        entity.setCreatedAt(now);
+        entity.setUpdatedAt(now);
+
+        if (stationRepository != null) {
+            return toStationDto(stationRepository.save(entity));
+        }
+
+        entity.setId(fallbackStationIdSeq.getAndIncrement());
+        List<UserSavedStationEntity> list = fallbackStations.computeIfAbsent(
+            uid, k -> Collections.synchronizedList(new ArrayList<>())
+        );
+        list.add(entity);
+        return toStationDto(entity);
+    }
+
+    @Transactional
+    public Optional<SavedStationDto> updateSavedStation(String userId, Long id, SavedStationRequest req) {
+        if (id == null || id <= 0 || req == null) {
+            return Optional.empty();
+        }
+        String uid = normalizeUserId(userId);
+        Instant now = Instant.now();
+
+        if (stationRepository != null) {
+            Optional<UserSavedStationEntity> found = stationRepository.findByIdAndUserId(id, uid);
+            if (found.isEmpty()) {
+                return Optional.empty();
+            }
+            UserSavedStationEntity entity = found.get();
+            boolean promoteDefault = Boolean.TRUE.equals(req.isDefault()) && !entity.isDefaultStation();
+            if (promoteDefault) {
+                clearDefaultStation(uid, now);
+            }
+            applyStationUpdates(entity, req, now);
+            return Optional.of(toStationDto(stationRepository.save(entity)));
+        }
+
+        List<UserSavedStationEntity> list = fallbackStations.get(uid);
+        if (list == null) {
+            return Optional.empty();
+        }
+        synchronized (list) {
+            UserSavedStationEntity target = list.stream()
+                .filter(s -> id.equals(s.getId()) && uid.equals(s.getUserId()))
+                .findFirst()
+                .orElse(null);
+            if (target == null) {
+                return Optional.empty();
+            }
+            if (Boolean.TRUE.equals(req.isDefault()) && !target.isDefaultStation()) {
+                for (UserSavedStationEntity s : list) {
+                    if (s.isDefaultStation()) {
+                        s.setDefaultStation(false);
+                        s.setUpdatedAt(now);
+                    }
+                }
+            }
+            applyStationUpdates(target, req, now);
+            return Optional.of(toStationDto(target));
+        }
+    }
+
+    @Transactional
+    public boolean deleteSavedStation(String userId, Long id) {
+        if (id == null || id <= 0) {
+            return false;
+        }
+        String uid = normalizeUserId(userId);
+        if (stationRepository != null) {
+            Optional<UserSavedStationEntity> found = stationRepository.findByIdAndUserId(id, uid);
+            if (found.isEmpty()) {
+                return false;
+            }
+            stationRepository.delete(found.get());
+            return true;
+        }
+        List<UserSavedStationEntity> list = fallbackStations.get(uid);
+        if (list == null) {
+            return false;
+        }
+        synchronized (list) {
+            return list.removeIf(s -> id.equals(s.getId()) && uid.equals(s.getUserId()));
+        }
+    }
+
+    private void clearDefaultStation(String uid, Instant now) {
+        if (stationRepository != null) {
+            stationRepository.clearDefaultForUser(uid, now);
+            return;
+        }
+        List<UserSavedStationEntity> list = fallbackStations.get(uid);
+        if (list != null) {
+            synchronized (list) {
+                for (UserSavedStationEntity s : list) {
+                    if (s.isDefaultStation()) {
+                        s.setDefaultStation(false);
+                        s.setUpdatedAt(now);
+                    }
+                }
+            }
+        }
+    }
+
+    private void applyStationUpdates(UserSavedStationEntity entity, SavedStationRequest req, Instant now) {
+        String label = cleanText(req.label(), 64);
+        String stationName = cleanText(req.stationName(), 128);
+        if (label.isEmpty() || stationName.isEmpty()) {
+            throw new IllegalArgumentException("Both label and stationName are required");
+        }
+        entity.setLabel(label);
+        entity.setStationName(stationName);
+        if (req.transportModes() != null) {
+            entity.setTransportModes(String.join(",", sanitizeModes(req.transportModes(), false)));
+        }
+        if (req.maxCommuteMins() != null) {
+            entity.setMaxCommuteMins(clampInt(req.maxCommuteMins(), 45, 5, 240));
+        }
+        if (req.isDefault() != null) {
+            entity.setDefaultStation(req.isDefault());
+        }
+        if (req.sortOrder() != null) {
+            entity.setSortOrder(req.sortOrder());
+        }
+        entity.setUpdatedAt(now);
+    }
+
+    // ------------------------------------------------------------------ mapping & helpers
+
+    private UserPreferencesDto toPreferencesDto(UserPreferencesEntity e, boolean customized) {
+        List<String> primaryModes = fromJsonList(e.getTransportModesJson(), DEFAULT_TRANSPORT_MODES);
+        List<String> secondModes = fromJsonList(e.getSecondTransportModesJson(), DEFAULT_TRANSPORT_MODES);
+        List<String> propTypes = fromJsonList(e.getPropertyTypesJson(), DEFAULT_PROPERTY_TYPES);
+        String mode = "RURAL_QUIET".equalsIgnoreCase(e.getSearchMode()) ? "RURAL_QUIET" : "COMMUTER";
+        List<SearchFilterRequest.CriterionWeight> commuterCriteria = parseCriteriaJson(e.getCommuterCriteriaJson(), e.getUserId(), "commuter_criteria_json");
+        List<SearchFilterRequest.CriterionWeight> ruralCriteria = parseCriteriaJson(e.getRuralCriteriaJson(), e.getUserId(), "rural_criteria_json");
+        List<SearchFilterRequest.CriterionWeight> legacyCriteria = parseCriteriaJson(e.getDynamicCriteriaJson(), e.getUserId(), "dynamic_criteria_json");
+        List<SearchFilterRequest.CriterionWeight> activeCriteria = "RURAL_QUIET".equals(mode)
+            ? (ruralCriteria != null ? ruralCriteria : legacyCriteria)
+            : (commuterCriteria != null ? commuterCriteria : legacyCriteria);
+
+        return new UserPreferencesDto(
+            e.getCenterLocation(),
+            e.getRadiusMiles(),
+            e.getMaxDoorCommuteMins(),
+            primaryModes,
+            e.getMinServicesPerHour(),
+            e.getSecondCenterLocation() != null ? e.getSecondCenterLocation() : "",
+            e.getMaxSecondCommuteMins(),
+            secondModes,
+            e.getMaxPrice(),
+            e.getMinBedrooms(),
+            propTypes,
+            e.getPortalProvider() != null ? e.getPortalProvider() : "rightmove",
+            e.isRequireFreeStationParking(),
+            e.isRequireStepFreeCategoryA(),
+            e.getOffersOverPremiumPct(),
+            e.getDepositPct(),
+            e.isFirstTimeBuyer(),
+            e.isAdditionalDwelling(),
+            e.getMaxUpfrontCashGbp(),
+            activeCriteria,
+            "dark".equalsIgnoreCase(e.getTheme()) ? "dark" : "light",
+            customized,
+            mode,
+            Math.max(0.0, e.getMinPlotAcres()),
+            e.isRequireSubstantialLand(),
+            e.isRequireGated(),
+            commuterCriteria,
+            ruralCriteria
+        );
+    }
+
+    private List<SearchFilterRequest.CriterionWeight> parseCriteriaJson(String json, String userId, String fieldName) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(
+                json,
+                new TypeReference<List<SearchFilterRequest.CriterionWeight>>() {}
+            );
+        } catch (Exception ex) {
+            log.debug("Failed parsing {} for {}: {}", fieldName, userId, ex.getMessage());
+            return null;
+        }
+    }
+
+    private SavedStationDto toStationDto(UserSavedStationEntity s) {
+        List<String> modes = new ArrayList<>();
+        if (s.getTransportModes() != null && !s.getTransportModes().isBlank()) {
+            for (String m : s.getTransportModes().split(",")) {
+                String trimmed = m.trim();
+                if (VALID_TRANSPORT_MODES.contains(trimmed) && !modes.contains(trimmed)) {
+                    modes.add(trimmed);
+                }
+            }
+        }
+        if (modes.isEmpty()) {
+            modes = DEFAULT_TRANSPORT_MODES;
+        }
+        return new SavedStationDto(
+            s.getId(),
+            s.getLabel(),
+            s.getStationName(),
+            modes,
+            s.getMaxCommuteMins(),
+            s.isDefaultStation(),
+            s.getSortOrder(),
+            s.getUpdatedAt()
+        );
+    }
+
+    private List<String> sanitizeModes(List<String> input, boolean allowEmpty) {
+        if (input == null) {
+            return DEFAULT_TRANSPORT_MODES;
+        }
+        List<String> filtered = input.stream()
+            .filter(Objects::nonNull)
+            .map(String::trim)
+            .filter(VALID_TRANSPORT_MODES::contains)
+            .distinct()
+            .toList();
+        return (!allowEmpty && filtered.isEmpty()) ? DEFAULT_TRANSPORT_MODES : filtered;
+    }
+
+    private List<String> sanitizePropertyTypes(List<String> input) {
+        if (input == null) {
+            return DEFAULT_PROPERTY_TYPES;
+        }
+        return input.stream()
+            .filter(Objects::nonNull)
+            .map(String::trim)
+            .filter(VALID_PROPERTY_TYPES::contains)
+            .distinct()
+            .toList();
+    }
+
+    private List<SearchFilterRequest.CriterionWeight> sanitizeCriteria(List<SearchFilterRequest.CriterionWeight> input) {
+        if (input == null) {
+            return List.of();
+        }
+        Set<String> validPriorities = Set.of("MUST_HAVE", "HIGH", "MEDIUM", "NICE_TO_HAVE");
+        List<SearchFilterRequest.CriterionWeight> out = new ArrayList<>();
+        for (SearchFilterRequest.CriterionWeight c : input) {
+            if (c == null || c.rule() == null || c.rule().isBlank()) continue;
+            String rule = cleanText(c.rule(), 200);
+            String priority = c.priority() != null ? c.priority().trim().toUpperCase(Locale.ROOT) : "HIGH";
+            out.add(new SearchFilterRequest.CriterionWeight(
+                rule,
+                validPriorities.contains(priority) ? priority : "HIGH"
+            ));
+            if (out.size() >= 25) break;
+        }
+        return out;
+    }
+
+    private List<String> fromJsonList(String json, List<String> fallback) {
+        if (json == null || json.isBlank()) {
+            return fallback;
+        }
+        try {
+            List<String> parsed = objectMapper.readValue(json, new TypeReference<List<String>>() {});
+            return parsed != null ? parsed : fallback;
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    private String toJson(Object value, String fallback) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    private static String cleanText(String s, int maxLen) {
+        if (s == null) return "";
+        String trimmed = s.trim();
+        return trimmed.length() > maxLen ? trimmed.substring(0, maxLen) : trimmed;
+    }
+
+    private static int clampInt(Integer val, int fallback, int min, int max) {
+        if (val == null) return fallback;
+        return Math.max(min, Math.min(max, val));
+    }
+
+    private static double clampDouble(double val, double min, double max) {
+        return Math.max(min, Math.min(max, val));
+    }
+}

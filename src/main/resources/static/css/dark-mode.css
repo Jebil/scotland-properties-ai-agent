@@ -1,4 +1,4 @@
-/* Dark Mode Theme Overrides for Glasgow Property AI Agent */
+/* Dark Mode Theme Overrides for Scotland Properties */
 
 html.dark {
     color-scheme: dark;
@@ -427,6 +427,10 @@ html.dark .ai-chat-live-reply {
 html.dark .ai-chat-foot {
     background: #0f172a;
     border-top-color: #334155;
+}
+
+html.dark .ai-chat-fab {
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
 }
 
 html.dark .ai-chat-foot textarea {
