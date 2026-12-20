@@ -1,5 +1,6 @@
 package com.scotland.propertyagent.service.scraping;
 
+import com.scotland.propertyagent.model.SearchFilterRequest;
 import jakarta.annotation.PreDestroy;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Element;
@@ -80,6 +81,12 @@ public class OnTheMarketPortalClient {
     }
 
     public List<String> resolveCorridorSlugs(String centerLocation, double radiusMiles) {
+        if (SearchFilterRequest.isWholeScotlandLabel(centerLocation)) {
+            return List.of(
+                "scotland", "highland", "aberdeenshire", "perth-and-kinross", "argyll-and-bute",
+                "stirling", "fife", "edinburgh", "glasgow", "scottish-borders", "dumfries-and-galloway"
+            );
+        }
         String primarySlug = toLocationSlug(centerLocation);
         List<String> locations = new ArrayList<>();
         locations.add(primarySlug);
@@ -127,18 +134,26 @@ public class OnTheMarketPortalClient {
         }
 
         StringBuilder otmParams = new StringBuilder();
+        if (radiusMiles > 0.0) {
+            double portalRadius = normalizeOtmRadius(radiusMiles);
+            otmParams.append(String.format(Locale.ROOT, "radius=%.1f", portalRadius));
+        }
+        if (pageIdx > 0) {
+            if (!otmParams.isEmpty()) otmParams.append('&');
+            otmParams.append("page=").append(pageIdx + 1);
+        }
         if (maxPrice > 0 && maxPrice < 5_000_000) {
-            otmParams.append("&max-price=").append(maxPrice);
+            if (!otmParams.isEmpty()) otmParams.append('&');
+            otmParams.append("max-price=").append(maxPrice);
         }
         if (minBedrooms > 1) {
-            otmParams.append("&min-bedrooms=").append(minBedrooms);
+            if (!otmParams.isEmpty()) otmParams.append('&');
+            otmParams.append("min-bedrooms=").append(minBedrooms);
         }
 
-        double portalRadius = normalizeOtmRadius(radiusMiles);
-        int humanPage = pageIdx + 1;
-        return (pageIdx == 0)
-            ? String.format(Locale.ROOT, "https://www.onthemarket.com/for-sale/%s/%s/?radius=%.1f%s", otmCategory, corridorSlug, portalRadius, otmParams)
-            : String.format(Locale.ROOT, "https://www.onthemarket.com/for-sale/%s/%s/?radius=%.1f&page=%d%s", otmCategory, corridorSlug, portalRadius, humanPage, otmParams);
+        return otmParams.isEmpty()
+            ? String.format(Locale.ROOT, "https://www.onthemarket.com/for-sale/%s/%s/", otmCategory, corridorSlug)
+            : String.format(Locale.ROOT, "https://www.onthemarket.com/for-sale/%s/%s/?%s", otmCategory, corridorSlug, otmParams);
     }
 
     public String fetchSearchPageNextData(String url, String corridorSlug) throws Exception {
@@ -407,6 +422,7 @@ public class OnTheMarketPortalClient {
 
     public String toLocationSlug(String centerLocation) {
         if (centerLocation == null || centerLocation.isBlank()) return "glasgow";
+        if (SearchFilterRequest.isWholeScotlandLabel(centerLocation)) return "scotland";
         String trimmed = centerLocation.trim();
         Matcher pcMatcher = UK_POSTCODE_PATTERN.matcher(trimmed);
         if (pcMatcher.matches()) {

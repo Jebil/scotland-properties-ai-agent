@@ -267,6 +267,10 @@ window.propertyAgentApp = function propertyAgentApp() {
             copy.depositPct = clampInt(copy.depositPct, 15, 0, 100);
             copy.maxUpfrontCashGbp = clampInt(copy.maxUpfrontCashGbp, 0, 0, 10000000);
             copy.searchMode = copy.searchMode === 'RURAL_QUIET' ? 'RURAL_QUIET' : 'COMMUTER';
+            if (copy.searchMode === 'RURAL_QUIET'
+                    && (!String(copy.centerLocation || '').trim() || State.isWholeScotlandText(copy.centerLocation))) {
+                copy.centerLocation = 'Whole Scotland';
+            }
             copy.minPlotAcres = clampNum(copy.minPlotAcres, 0, 0, 500);
             copy.requireSubstantialLand = !!copy.requireSubstantialLand;
             copy.requireGated = !!copy.requireGated;
@@ -283,6 +287,31 @@ window.propertyAgentApp = function propertyAgentApp() {
 
         isRuralMode() {
             return !!(this.filters && this.filters.searchMode === 'RURAL_QUIET');
+        },
+
+        isWholeScotland() {
+            if (!this.isRuralMode()) return false;
+            const raw = String(this.filters?.centerLocation || '').trim();
+            return !raw || State.isWholeScotlandText(raw);
+        },
+
+        displayTargetLabel() {
+            if (this.isWholeScotland()) return 'Whole Scotland';
+            const raw = String(this.filters?.centerLocation || '').trim();
+            return raw || 'Glasgow Central';
+        },
+
+        displayTargetScope() {
+            if (this.isWholeScotland()) return 'Whole Scotland';
+            return (this.filters?.radiusMiles || 15) + ' mi around ' + this.displayTargetLabel();
+        },
+
+        selectWholeScotland() {
+            this.filters.centerLocation = '';
+            this.filters.bypassHardFilters = false;
+            this.postcodeCheckLabel = '';
+            this.postcodeCheckError = '';
+            this.runRanker();
         },
 
         sameTypeSet(a, b) {
@@ -306,7 +335,7 @@ window.propertyAgentApp = function propertyAgentApp() {
             State.saveModeProfile(prevMode, {
                 propertyTypes: this.filters.propertyTypes,
                 dynamicCriteria: this.filters.dynamicCriteria,
-                centerLocation: this.filters.centerLocation,
+                centerLocation: (prevMode === 'RURAL_QUIET' && this.isWholeScotland()) ? 'Whole Scotland' : this.filters.centerLocation,
                 radiusMiles: this.filters.radiusMiles,
                 minPlotAcres: prevMode === 'RURAL_QUIET' ? Number(this.filters.minPlotAcres || 0) : 0,
                 requireSubstantialLand: prevMode === 'RURAL_QUIET' ? !!this.filters.requireSubstantialLand : false,
@@ -319,7 +348,11 @@ window.propertyAgentApp = function propertyAgentApp() {
             const savedProfile = State.loadModeProfile(nextMode);
             if (nextMode === 'RURAL_QUIET') {
                 if (savedProfile && savedProfile.centerLocation) {
-                    this.filters.centerLocation = savedProfile.centerLocation;
+                    this.filters.centerLocation = State.isWholeScotlandText(savedProfile.centerLocation)
+                        ? ''
+                        : savedProfile.centerLocation;
+                } else {
+                    this.filters.centerLocation = '';
                 }
                 if (savedProfile && savedProfile.radiusMiles !== null) {
                     this.filters.radiusMiles = savedProfile.radiusMiles;
@@ -336,9 +369,11 @@ window.propertyAgentApp = function propertyAgentApp() {
                 this.showTransitSection = false;
                 this.showSecondCommuter = false;
             } else {
-                if (savedProfile && savedProfile.centerLocation) {
+                if (savedProfile && savedProfile.centerLocation && !State.isWholeScotlandText(savedProfile.centerLocation)) {
                     this.filters.centerLocation = savedProfile.centerLocation;
-                } else if (/^[A-Za-z]{1,2}\d/.test(String(this.filters.centerLocation || '').trim())) {
+                } else if (!String(this.filters.centerLocation || '').trim()
+                        || State.isWholeScotlandText(this.filters.centerLocation)
+                        || /^[A-Za-z]{1,2}\d/.test(String(this.filters.centerLocation || '').trim())) {
                     this.filters.centerLocation = 'Glasgow Central';
                 }
                 if (savedProfile && savedProfile.radiusMiles !== null) {
@@ -446,6 +481,13 @@ window.propertyAgentApp = function propertyAgentApp() {
         onCenterLocationCommit() {
             if (this.isMyJobRunning()) return;
             const raw = (this.filters && this.filters.centerLocation ? String(this.filters.centerLocation) : '').trim();
+            if (this.isRuralMode() && (!raw || State.isWholeScotlandText(raw))) {
+                this.filters.centerLocation = '';
+                this.postcodeCheckLabel = '';
+                this.postcodeCheckError = '';
+                this.runRanker();
+                return;
+            }
             if (this.isRuralMode() && /^[A-Za-z]{1,2}\d[A-Za-z\d]?(?:\s*\d[A-Za-z]{2})?$/.test(raw)) {
                 this.verifyPostcode();
                 return;
@@ -479,7 +521,7 @@ window.propertyAgentApp = function propertyAgentApp() {
 
         isAreaUncovered() {
             return !!(this.filters
-                && (this.filters.centerLocation || '').trim()
+                && (this.isWholeScotland() || (this.filters.centerLocation || '').trim())
                 && !this.scrapeJob?.running
                 && !this.coverageStatus?.covered
                 && !this.isMyJobQueued()
@@ -638,6 +680,19 @@ window.propertyAgentApp = function propertyAgentApp() {
                 };
                 window.addEventListener('online', this._onlineHandler);
             }
+            if (!this._cfExpiredBound) {
+                this._cfExpiredBound = true;
+                window.addEventListener('cf-access-expired', () => {
+                    if (!this.currentUser || this.currentUser.authMode !== 'CLOUDFLARE_ACCESS') return;
+                    try {
+                        const now = Date.now();
+                        const prev = Number(sessionStorage.getItem('cf_access_last_reload_ms') || '0');
+                        if (now - prev < 15000) return;
+                        sessionStorage.setItem('cf_access_last_reload_ms', String(now));
+                    } catch (e) {}
+                    window.location.reload();
+                });
+            }
             this.startSseWatchdog();
             if (!this.modalWatchersBound && typeof this.$watch === 'function') {
                 this.modalWatchersBound = true;
@@ -774,6 +829,11 @@ window.propertyAgentApp = function propertyAgentApp() {
             this.loginPassword = '';
             this.loginError = '';
             this.authRequired = true;
+        },
+
+        logoutCloudflare() {
+            this.cleanupResources();
+            window.location.assign('/cdn-cgi/access/logout');
         },
 
         isAdmin() {
@@ -1037,8 +1097,12 @@ window.propertyAgentApp = function propertyAgentApp() {
         },
 
         async loadTransitMapData() {
-            const center = (this.filters.centerLocation || '').trim();
-            const second = (this.filters.secondCenterLocation || '').trim();
+            const center = this.isWholeScotland()
+                ? 'Whole Scotland'
+                : (this.filters.centerLocation || '').trim();
+            const second = this.isRuralMode()
+                ? ''
+                : (this.filters.secondCenterLocation || '').trim();
             const hubKey = center + '|' + second;
             if (hubKey === this.lastTransitMapKey && this.transitMapData) {
                 return;
@@ -1053,7 +1117,7 @@ window.propertyAgentApp = function propertyAgentApp() {
                 if (seq === this.transitSequenceId) {
                     this.transitMapData = data;
                     this.lastTransitMapKey = hubKey;
-                    this.refreshMap(false);
+                    this.refreshMap(true);
                 }
             } catch (e) {
                 if (e && e.name === 'AbortError') return;
@@ -1474,7 +1538,11 @@ window.propertyAgentApp = function propertyAgentApp() {
                     this.totalIndexedCount = data.totalIndexedCount;
                 }
                 if (syncScopeIfRunning && data.running && data.jobType === 'SCRAPE_AND_INDEX') {
-                    if (data.targetCenter) this.filters.centerLocation = data.targetCenter;
+                    if (data.targetCenter) {
+                        this.filters.centerLocation = (this.isRuralMode() && State.isWholeScotlandText(data.targetCenter))
+                            ? ''
+                            : data.targetCenter;
+                    }
                     if (data.targetRadiusMiles) this.filters.radiusMiles = data.targetRadiusMiles;
                 }
                 if (data.running) {
@@ -2193,7 +2261,7 @@ window.propertyAgentApp = function propertyAgentApp() {
 
         relaxSidebarFilters() {
             this.filters.bypassHardFilters = false;
-            if (!this.scrapeJob || !this.scrapeJob.running) {
+            if ((!this.scrapeJob || !this.scrapeJob.running) && !this.isWholeScotland()) {
                 this.filters.radiusMiles = 25.0;
             }
             if (this.isRuralMode()) {
@@ -2518,6 +2586,7 @@ window.propertyAgentApp = function propertyAgentApp() {
         },
 
         radiusExceedsUserCap() {
+            if (this.isWholeScotland()) return false;
             return Boolean(!this.isAdmin() && Number((this.filters && this.filters.radiusMiles) || 15) > 25);
         },
 
@@ -2731,13 +2800,16 @@ window.propertyAgentApp = function propertyAgentApp() {
         },
 
         mobileFilterSummary() {
-            const center = (this.filters && this.filters.centerLocation) || 'Glasgow Central';
-            const radius = (this.filters && this.filters.radiusMiles) || 15;
             const maxPrice = Number(this.filters && this.filters.maxPrice);
             const priceStr = (Number.isFinite(maxPrice) && maxPrice > 0)
                 ? ('≤£' + (maxPrice >= 1000 ? Math.round(maxPrice / 1000) + 'k' : maxPrice))
                 : 'Any £';
             const beds = Number(this.filters && this.filters.minBedrooms) || 1;
+            if (this.isWholeScotland()) {
+                return `🌿 Quiet Life • Whole Scotland • ${priceStr} • ${beds}+ beds`;
+            }
+            const center = (this.filters && this.filters.centerLocation) || 'Glasgow Central';
+            const radius = (this.filters && this.filters.radiusMiles) || 15;
             const modeTag = this.isRuralMode() ? '🌿 Quiet Life • ' : '';
             return `${modeTag}${center} • ${radius} mi • ${priceStr} • ${beds}+ beds`;
         },

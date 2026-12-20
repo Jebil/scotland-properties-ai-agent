@@ -339,5 +339,13 @@ class FrontendAssetsRegressionTest {
             && html.contains("activeFilterChips()") && html.contains("hasRankedOnce")
             && html.contains("formatChatMessage(") && html.contains("Open Comparison"),
             "index.html must wire Pass 1 and Pass 2 UX controls");
+        assertTrue(html.contains("/js/state.js?v=") && html.contains("/js/app.js?v="),
+            "index.html must cache-bust JS assets with ?v= query strings");
+        assertTrue(appJs.contains("selectWholeScotland()") && html.contains("selectWholeScotland()"),
+            "app.js and index.html must expose and wire selectWholeScotland()");
+        assertTrue(html.contains("currentUser.authMode === 'CLOUDFLARE_ACCESS'")
+            && html.contains("logoutCloudflare()")
+            && appJs.contains("/cdn-cgi/access/logout"),
+            "index.html and app.js must wire Cloudflare Access logout");
     }
 }

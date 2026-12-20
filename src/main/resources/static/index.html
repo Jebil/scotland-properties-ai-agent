@@ -30,12 +30,12 @@
             } catch (e) {}
         })();
     </script>
-    <script defer src="/js/state.js"></script>
-    <script defer src="/js/api.js"></script>
-    <script defer src="/js/map.js"></script>
-    <script defer src="/js/workflow.js"></script>
-    <script defer src="/js/chat.js"></script>
-    <script defer src="/js/app.js"></script>
+    <script defer src="/js/state.js?v=6"></script>
+    <script defer src="/js/api.js?v=6"></script>
+    <script defer src="/js/map.js?v=6"></script>
+    <script defer src="/js/workflow.js?v=6"></script>
+    <script defer src="/js/chat.js?v=6"></script>
+    <script defer src="/js/app.js?v=6"></script>
     <script defer src="/vendor/alpine.min.js"></script>
     <script>if ('serviceWorker' in navigator) { window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {})); }</script>
 </head>
@@ -290,6 +290,13 @@
                                 class="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-700 text-slate-300 text-[10px] font-semibold transition">
                             Sign Out
                         </button>
+                        <button x-show="currentUser.authMode === 'CLOUDFLARE_ACCESS'"
+                                type="button"
+                                @click="logoutCloudflare()"
+                                title="Sign out of Cloudflare Zero Trust Access"
+                                class="px-1.5 py-0.5 rounded bg-slate-900 hover:bg-slate-700 text-slate-300 text-[10px] font-semibold transition">
+                            Sign Out
+                        </button>
                     </span>
 
                     <button type="button" @click="showShortcutsModal = true"
@@ -331,7 +338,7 @@
                             <span x-text="scrapePhaseLabel()"></span>
                         </span>
                         <span class="px-2 py-0.5 rounded bg-black/40 border border-white/10 font-mono text-[11px] truncate"
-                              x-text="(scrapeJob.targetCenter || filters.centerLocation) + ' • ' + (scrapeJob.targetRadiusMiles || filters.radiusMiles) + ' mi'"></span>
+                              x-text="(scrapeJob.targetCenter || displayTargetLabel()) + (/^whole scotland$/i.test(scrapeJob.targetCenter || '') || (!scrapeJob.targetCenter && isWholeScotland()) ? '' : (' • ' + (scrapeJob.targetRadiusMiles || filters.radiusMiles) + ' mi'))"></span>
                         <span class="px-2 py-0.5 rounded bg-indigo-900/60 border border-indigo-400/40 text-indigo-200 font-mono text-[11px] tabular-nums"
                               x-text="scrapeBatchCounterLabel()"></span>
                     </div>
@@ -387,7 +394,7 @@
                                   class="px-2 py-0.5 rounded-full bg-indigo-900/60 border border-indigo-400/40 text-indigo-200 font-semibold text-[10px]"
                                   x-text="scrapePhaseLabel()"></span>
                             <span class="px-2 py-0.5 rounded bg-black/40 border border-white/10 font-mono text-[11px]"
-                                  x-text="'📍 ' + (scrapeJob.targetCenter || filters.centerLocation) + ' (' + (scrapeJob.targetRadiusMiles || filters.radiusMiles) + ' mi)'"></span>
+                                  x-text="'📍 ' + (scrapeJob.targetCenter || displayTargetLabel()) + (/^whole scotland$/i.test(scrapeJob.targetCenter || '') || (!scrapeJob.targetCenter && isWholeScotland()) ? '' : (' (' + (scrapeJob.targetRadiusMiles || filters.radiusMiles) + ' mi)'))"></span>
                             <span x-show="scrapeCleanCorridorName()"
                                   class="px-2 py-0.5 rounded bg-black/40 border border-white/10 font-mono text-[11px] text-slate-200"
                                   x-text="scrapeCleanCorridorName()"></span>
@@ -492,11 +499,11 @@
                 <div class="flex flex-wrap items-center gap-2 font-mono">
                     <template x-if="scrapeJobs.activeJob">
                         <span class="px-2 py-0.5 rounded bg-indigo-900/60 border border-indigo-400/40 text-indigo-200"
-                              x-text="'Running: ' + scrapeJobs.activeJob.centerLocation + ' (' + scrapeJobs.activeJob.radiusMiles + ' mi, ' + scrapeJobs.activeJob.ownerLabel + ')'"></span>
+                              x-text="'Running: ' + scrapeJobs.activeJob.centerLocation + (/^whole scotland$/i.test(scrapeJobs.activeJob.centerLocation || '') ? (' (' + scrapeJobs.activeJob.ownerLabel + ')') : (' (' + scrapeJobs.activeJob.radiusMiles + ' mi, ' + scrapeJobs.activeJob.ownerLabel + ')'))"></span>
                     </template>
                     <template x-for="qj in scrapeJobs.queuedJobs" :key="qj.jobId">
                         <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200">
-                            <span x-text="'#' + qj.queuePosition + ' ' + qj.centerLocation + ' (' + qj.radiusMiles + ' mi, ' + qj.ownerLabel + ')'"></span>
+                            <span x-text="'#' + qj.queuePosition + ' ' + qj.centerLocation + (/^whole scotland$/i.test(qj.centerLocation || '') ? (' (' + qj.ownerLabel + ')') : (' (' + qj.radiusMiles + ' mi, ' + qj.ownerLabel + ')'))"></span>
                             <button x-show="qj.isMine || isAdmin()"
                                     type="button"
                                     :disabled="cancellingQueueJob"
@@ -609,7 +616,7 @@
 
                 <div class="space-y-1.5">
                     <label class="block text-[11px] font-semibold uppercase tracking-wider text-slate-500"
-                           x-text="isRuralMode() ? 'Scottish Postcode or Area Center' : 'Target Station, Subway or Workplace'"></label>
+                           x-text="isRuralMode() ? 'Area Centre / Postcode (Optional)' : 'Target Station, Subway or Workplace'"></label>
                     <div class="flex items-center gap-1.5">
                         <input type="text" list="centerLocationsList"
                                x-model="filters.centerLocation"
@@ -617,10 +624,10 @@
                                @input="postcodeCheckLabel = ''; postcodeCheckError = ''"
                                @change="if (!isMyJobRunning()) onCenterLocationCommit()"
                                @keydown.enter="if (!isMyJobRunning()) onCenterLocationCommit()"
-                               :placeholder="isRuralMode() ? 'e.g. PH15 2AB, FK8 8AA, G83 8AA, ML11, DG7...' : 'e.g. Glasgow Central, Edinburgh Waverley, Aberdeen, Dundee, Inverness, Stirling, QEUH...'"
+                               :placeholder="isRuralMode() ? 'Optional — Whole Scotland, or enter postcode (PH15, FK8, IV2...)' : 'e.g. Glasgow Central, Edinburgh Waverley, Aberdeen, Dundee, Inverness, Stirling, QEUH...'"
                                class="flex-1 min-w-0 px-3 py-2 bg-white disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed border border-slate-300 focus:border-indigo-500 focus:outline-none rounded-lg text-sm font-medium text-slate-800">
                         <button type="button"
-                                x-show="isRuralMode()"
+                                x-show="isRuralMode() && !isWholeScotland()"
                                 @click="verifyPostcode()"
                                 :disabled="postcodeCheckLoading || isMyJobRunning()"
                                 title="Verify Scottish postcode coordinates via postcodes.io"
@@ -635,6 +642,9 @@
                        class="text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1"
                        x-text="postcodeCheckError"></p>
                     <datalist id="centerLocationsList">
+                        <template x-if="isRuralMode()">
+                            <option value="Whole Scotland"></option>
+                        </template>
                         <option value="Glasgow Central"></option>
                         <option value="Glasgow Queen Street"></option>
                         <option value="Edinburgh Waverley"></option>
@@ -682,12 +692,19 @@
                         </template>
                     </div>
                     <div x-show="isRuralMode()" class="flex flex-wrap gap-1 pt-0.5">
+                        <button type="button"
+                                :disabled="isMyJobRunning()"
+                                @click="if (!isMyJobRunning()) { if (typeof selectWholeScotland === 'function') { selectWholeScotland(); } else { filters.centerLocation = ''; filters.bypassHardFilters = false; postcodeCheckLabel = ''; postcodeCheckError = ''; runRanker(); } }"
+                                class="px-2 py-0.5 rounded text-[10px] font-semibold border transition disabled:opacity-50 disabled:cursor-not-allowed"
+                                :class="isWholeScotland() ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-slate-100 hover:bg-slate-200 text-slate-600 border-slate-200'">
+                            🏴󠁧󠁢󠁳󠁣󠁴󠁿 Whole Scotland
+                        </button>
                         <template x-for="pc in [{code: 'G83', label: 'G83 Loch Lomond'}, {code: 'FK8', label: 'FK8 Trossachs'}, {code: 'ML11', label: 'ML11 Lanark'}, {code: 'KA19', label: 'KA19 Ayrshire'}, {code: 'PH15', label: 'PH15 Perthshire'}, {code: 'DG7', label: 'DG7 Galloway'}, {code: 'TD1', label: 'TD1 Borders'}, {code: 'IV2', label: 'IV2 Highlands'}]" :key="pc.code">
                             <button type="button"
                                     :disabled="isMyJobRunning()"
                                     @click="if (!isMyJobRunning()) { filters.centerLocation = pc.code; filters.bypassHardFilters = false; verifyPostcode(); }"
                                     class="px-2 py-0.5 rounded text-[10px] font-semibold border transition disabled:opacity-50 disabled:cursor-not-allowed"
-                                    :class="(filters.centerLocation || '').toUpperCase().startsWith(pc.code) ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-slate-100 hover:bg-slate-200 text-slate-600 border-slate-200'"
+                                    :class="!isWholeScotland() && (filters.centerLocation || '').toUpperCase().startsWith(pc.code) ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-slate-100 hover:bg-slate-200 text-slate-600 border-slate-200'"
                                     x-text="pc.label"></button>
                         </template>
                     </div>
@@ -710,7 +727,7 @@
                                     <input type="checkbox" x-model="newStationIsDefault" class="rounded text-indigo-600">
                                     <span>Set as my default</span>
                                 </label>
-                                <button type="button" @click="saveCurrentStation()" :disabled="savingStation || !(filters.centerLocation || '').trim()"
+                                <button type="button" @click="saveCurrentStation()" :disabled="savingStation || isWholeScotland() || !(filters.centerLocation || '').trim()"
                                         class="px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-[11px] font-semibold transition">
                                     Save Station
                                 </button>
@@ -740,7 +757,11 @@
                     </div>
                 </div>
 
-                <div>
+                <div x-show="isWholeScotland()" class="bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-2 text-[11px] text-emerald-800 leading-snug">
+                    <span class="font-bold">🏴󠁧󠁢󠁳󠁣󠁴󠁿 Searching Whole Scotland</span> — no radius cutoff. Homes are ranked by best Quiet Life score, land &amp; your criteria. Enter a postcode above to narrow to a local area.
+                </div>
+
+                <div x-show="!isWholeScotland()">
                     <div class="flex justify-between text-sm">
                         <span class="font-medium truncate pr-2" x-text="'Radius from ' + (filters.centerLocation || 'Glasgow Central')"></span>
                         <span class="font-bold text-indigo-600 shrink-0" x-text="filters.radiusMiles + ' miles'"></span>
@@ -1090,7 +1111,7 @@
                                   x-text="myScrapeSchedule && myScrapeSchedule.enabled ? 'Active' : (myScrapeSchedule && myScrapeSchedule.configured ? 'Paused' : 'Not Set')"></span>
                         </div>
                         <p class="text-slate-600"
-                           x-text="myScrapeSchedule && myScrapeSchedule.configured ? ('Target: ' + myScrapeSchedule.centerLocation + ' (' + myScrapeSchedule.radiusMiles + ' mi) • Consolidated into widest daily sweep') : 'Sync your current hub & radius so overlapping user searches run once daily.'"></p>
+                           x-text="myScrapeSchedule && myScrapeSchedule.configured ? ('Target: ' + myScrapeSchedule.centerLocation + (/^whole scotland$/i.test(myScrapeSchedule.centerLocation || '') ? '' : (' (' + myScrapeSchedule.radiusMiles + ' mi)')) + ' • Consolidated into widest daily sweep') : 'Sync your current hub & radius so overlapping user searches run once daily.'"></p>
                         <div class="flex items-center gap-1.5">
                             <button type="button"
                                     @click="syncCurrentFiltersToDailySchedule()"
@@ -1126,7 +1147,7 @@
                               x-text="formatDuration(scrapeJob.elapsedSeconds)"></span>
                     </div>
                     <div class="flex flex-wrap items-center justify-between gap-1 text-[11px] font-medium">
-                        <span x-text="(scrapeJob.targetCenter || filters.centerLocation) + ' (' + (scrapeJob.targetRadiusMiles || filters.radiusMiles) + ' mi)'"></span>
+                        <span x-text="(scrapeJob.targetCenter || displayTargetLabel()) + (/^whole scotland$/i.test(scrapeJob.targetCenter || '') || (!scrapeJob.targetCenter && isWholeScotland()) ? '' : (' (' + (scrapeJob.targetRadiusMiles || filters.radiusMiles) + ' mi)'))"></span>
                         <span class="px-1.5 py-0.5 rounded bg-white/80 border border-black/10 text-[10px] font-semibold"
                               x-text="scrapePhaseLabel()"></span>
                     </div>
@@ -1595,7 +1616,7 @@
                 <div class="px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div class="flex flex-wrap items-center gap-2">
                         <span class="font-bold text-slate-100"
-                              x-text="isRuralMode() ? '🗺️ Scotland Quiet Life &amp; Postcode Radius Map' : '🗺️ Scotland Transit &amp; Property Score Map'"></span>
+                              x-text="isWholeScotland() ? '🗺️ Whole Scotland Quiet Life Map' : (isRuralMode() ? '🗺️ Scotland Quiet Life &amp; Postcode Radius Map' : '🗺️ Scotland Transit &amp; Property Score Map')"></span>
                         <span class="inline-flex items-center gap-1 text-[10px] text-emerald-300"><span class="inline-block w-2 h-2 rounded-full bg-emerald-500"></span>85+</span>
                         <span class="inline-flex items-center gap-1 text-[10px] text-indigo-300"><span class="inline-block w-2 h-2 rounded-full bg-indigo-500"></span>70–84</span>
                         <span class="inline-flex items-center gap-1 text-[10px] text-amber-300"><span class="inline-block w-2 h-2 rounded-full bg-amber-500"></span>&lt;70</span>
@@ -1658,7 +1679,7 @@
                                     <span class="font-bold text-white truncate" x-text="mapPreviewProperty.address"></span>
                                 </div>
                                 <div class="text-[11px] text-slate-400 mt-0.5"
-                                     x-text="'£' + mapPreviewProperty.priceGbp.toLocaleString() + ' (' + mapPreviewProperty.priceQualifier + ') • Cash ~£' + (mapPreviewProperty.costBreakdown ? mapPreviewProperty.costBreakdown.totalUpfrontCashGbp.toLocaleString() : '—') + (isRuralMode() ? (' • ' + mapPreviewProperty.distanceFromTargetMiles + ' mi from ' + mapPreviewProperty.targetDestination + (mapPreviewProperty.estimatedPlotAcres ? (' • ' + mapPreviewProperty.estimatedPlotAcres + ' acres') : '')) : (' • ' + mapPreviewProperty.doorToTargetMins + 'm via ' + mapPreviewProperty.bestTransitMode))"></div>
+                                     x-text="'£' + mapPreviewProperty.priceGbp.toLocaleString() + ' (' + mapPreviewProperty.priceQualifier + ') • Cash ~£' + (mapPreviewProperty.costBreakdown ? mapPreviewProperty.costBreakdown.totalUpfrontCashGbp.toLocaleString() : '—') + (isRuralMode() ? ((isWholeScotland() ? (' • ' + (mapPreviewProperty.schoolAndArea?.councilArea || 'Scotland')) : (' • ' + mapPreviewProperty.distanceFromTargetMiles + ' mi from ' + mapPreviewProperty.targetDestination)) + (mapPreviewProperty.estimatedPlotAcres ? (' • ' + mapPreviewProperty.estimatedPlotAcres + ' acres') : '')) : (' • ' + mapPreviewProperty.doorToTargetMins + 'm via ' + mapPreviewProperty.bestTransitMode))"></div>
                             </div>
                         </div>
                         <div class="flex items-center gap-2">
@@ -1719,12 +1740,14 @@
                                     : ('0 of ' + totalIndexedCount + ' DB Properties Match Current Cutoffs')))"></h3>
                     <p class="text-xs text-slate-500 max-w-md mx-auto"
                        x-text="totalIndexedCount === 0
-                           ? 'Choose your Target Station / Postcode in the left sidebar and click Fetch All Listings in Radius to scrape fresh properties.'
+                           ? 'Choose your Target Station / Postcode (or Whole Scotland in Quiet Life mode) and click Fetch All Listings to scrape fresh properties.'
                            : (filters.workflowFilter !== 'ALL'
                                ? 'Click All Matching above to browse ranked homes and star your favourites.'
-                               : (isRuralMode()
-                                   ? 'Current Quiet Life cutoffs (Scottish Postcode Range, Property Types, Min Land / Gated, or Max Price) matched 0 cached listings.'
-                                   : 'Left-sidebar cutoffs (Property Types, Radius, Max Price, Partner B Commute, or Max Upfront Cash) excluded the current DB listings.'))"></p>
+                               : (isWholeScotland()
+                                   ? 'Current Quiet Life cutoffs (Property Types, Min Land / Gated, or Max Price) matched 0 cached listings across Whole Scotland.'
+                                   : (isRuralMode()
+                                       ? 'Current Quiet Life cutoffs (Scottish Postcode Range, Property Types, Min Land / Gated, or Max Price) matched 0 cached listings.'
+                                       : 'Left-sidebar cutoffs (Property Types, Radius, Max Price, Partner B Commute, or Max Upfront Cash) excluded the current DB listings.')))"></p>
                     <div x-show="totalIndexedCount === 0" class="ui-onboarding-grid">
                         <div class="ui-onboarding-step">
                             <div class="font-bold text-slate-900 mb-1">1. Choose Profile</div>
@@ -1742,7 +1765,7 @@
                     <button x-show="totalIndexedCount === 0"
                             @click="syncRightmove()" :disabled="scraping"
                             class="inline-flex items-center gap-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-semibold py-2 px-4 rounded-lg text-xs transition">
-                        <span x-show="!scraping">🔄 Scrape &amp; Index Properties Around <span x-text="filters.centerLocation || 'Glasgow Central'"></span></span>
+                        <span x-show="!scraping">🔄 Scrape &amp; Index Properties <span x-text="isWholeScotland() ? 'Across Whole Scotland' : ('Around ' + displayTargetLabel())"></span></span>
                         <span x-show="scraping">Scraping &amp; Indexing...</span>
                     </button>
                     <div x-show="totalIndexedCount > 0 && filters.workflowFilter === 'ALL'" class="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -1750,7 +1773,7 @@
                                 @click="syncRightmove(false)"
                                 class="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2 px-4 rounded-lg text-xs transition">
                             <span>🔄</span>
-                            <span x-text="'Fetch Live Listings (' + filters.radiusMiles + ' mi around ' + (filters.centerLocation || 'Target') + ')'"></span>
+                            <span x-text="'Fetch Live Listings (' + displayTargetScope() + ')'"></span>
                         </button>
                         <button @click="showAllDbProperties()"
                                 class="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 px-4 rounded-lg text-xs transition">
@@ -1760,7 +1783,7 @@
                         <button @click="relaxSidebarFilters()"
                                 class="inline-flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 font-semibold py-2 px-4 rounded-lg text-xs transition">
                             <span>📏</span>
-                            <span x-text="isRuralMode() ? 'Widen Range & Clear Land/Gated Cutoffs (25 mi)' : 'Widen Radius & Transit Cutoffs (25 mi, 60 mins)'"></span>
+                            <span x-text="isWholeScotland() ? 'Clear Land / Gated Cutoffs' : (isRuralMode() ? 'Widen Range & Clear Land/Gated Cutoffs (25 mi)' : 'Widen Radius & Transit Cutoffs (25 mi, 60 mins)')"></span>
                         </button>
                     </div>
                 </div>
@@ -1963,7 +1986,7 @@
                                       x-text="prop.transitRouteSummary + ' • ' + prop.doorToTargetMins + 'm to ' + prop.targetDestination"></span>
 
                                 <span x-show="isRuralMode()" class="ui-badge-pill bg-emerald-50 text-emerald-900 border-emerald-200 font-semibold"
-                                      x-text="'📍 ' + prop.distanceFromTargetMiles + ' mi from ' + prop.targetDestination + (prop.landSizeCategory ? (' • ' + prop.landSizeCategory) : '')"></span>
+                                      x-text="(isWholeScotland() ? ('📍 ' + (prop.schoolAndArea?.councilArea || 'Scotland')) : ('📍 ' + prop.distanceFromTargetMiles + ' mi from ' + prop.targetDestination)) + (prop.landSizeCategory ? (' • ' + prop.landSizeCategory) : '')"></span>
 
                                 <template x-if="prop.estimatedPlotAcres">
                                     <span class="ui-badge-pill bg-emerald-100 text-emerald-900 border-emerald-300 font-semibold"
@@ -2313,9 +2336,9 @@
                                  x-text="selectedProperty.costBreakdown ? ('£' + selectedProperty.costBreakdown.totalUpfrontCashGbp.toLocaleString()) : '—'"></div>
                         </div>
                         <div>
-                            <div class="text-[10px] uppercase font-bold text-slate-400" x-text="isRuralMode() ? 'Distance' : 'Door-to-Target'"></div>
+                            <div class="text-[10px] uppercase font-bold text-slate-400" x-text="isWholeScotland() ? 'Region' : (isRuralMode() ? 'Distance' : 'Door-to-Target')"></div>
                             <div class="font-bold text-sm text-slate-900"
-                                 x-text="isRuralMode() ? (selectedProperty.distanceFromTargetMiles + ' mi') : (selectedProperty.doorToTargetMins + ' mins • ' + (selectedProperty.bestTransitMode || 'Rail'))"></div>
+                                 x-text="isWholeScotland() ? (selectedProperty.schoolAndArea?.councilArea || 'Scotland') : (isRuralMode() ? (selectedProperty.distanceFromTargetMiles + ' mi') : (selectedProperty.doorToTargetMins + ' mins • ' + (selectedProperty.bestTransitMode || 'Rail')))"></div>
                         </div>
                         <div>
                             <div class="text-[10px] uppercase font-bold text-slate-400">Nearest Station</div>
@@ -2630,7 +2653,7 @@
                                     <span class="text-[10px] px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-700/60 font-mono" x-text="llmStatus.configuredRankingModel || 'gemma4:e2b'">gemma4:e2b</span>
                                 </h3>
                                 <p class="text-[11px] text-slate-400 mt-0.5"
-                                   x-text="'ScotRail, Subway & NaPTAN bus transit advisory to ' + (filters.centerLocation || 'Glasgow Central')"></p>
+                                   x-text="isWholeScotland() ? 'ScotRail, Subway & NaPTAN bus transit advisory across Scotland' : ('ScotRail, Subway & NaPTAN bus transit advisory to ' + (filters.centerLocation || 'Glasgow Central'))"></p>
                             </div>
                             <button @click="runCommuteResearch(selectedProperty)"
                                     :disabled="isCommuteLoading(selectedProperty.listingId)"
@@ -2825,14 +2848,14 @@
                             </template>
                         </tr>
                         <tr>
-                            <td class="ui-compare-sticky-col" x-text="isRuralMode() ? 'Distance' : 'Commute'"></td>
+                            <td class="ui-compare-sticky-col" x-text="isWholeScotland() ? 'Region' : (isRuralMode() ? 'Distance' : 'Commute')"></td>
                             <template x-for="cp in comparedProperties()" :key="'cmp-com-' + cp.listingId">
                                 <td :class="isBestCompareCommute(cp) ? 'ui-compare-win' : ''">
                                     <div class="font-bold text-indigo-900"
-                                         x-text="isRuralMode() ? ('📍 ' + cp.distanceFromTargetMiles + ' mi') : ('🚆 ' + cp.doorToTargetMins + ' mins')"></div>
+                                         x-text="isWholeScotland() ? ('📍 ' + (cp.schoolAndArea?.councilArea || 'Scotland')) : (isRuralMode() ? ('📍 ' + cp.distanceFromTargetMiles + ' mi') : ('🚆 ' + cp.doorToTargetMins + ' mins'))"></div>
                                     <span x-show="isBestCompareCommute(cp)" class="ui-compare-win-badge">★ Fastest</span>
                                     <div class="text-[11px] text-slate-600"
-                                         x-text="isRuralMode() ? cp.targetDestination : (cp.transitRouteSummary + ' (' + cp.frequencyLabel + ')')"></div>
+                                         x-text="isWholeScotland() ? 'Whole Scotland' : (isRuralMode() ? cp.targetDestination : (cp.transitRouteSummary + ' (' + cp.frequencyLabel + ')'))"></div>
                                     <template x-if="!isRuralMode() && cp.secondCommute">
                                         <div class="text-[10px] font-semibold text-violet-700 mt-1"
                                              x-text="'Partner B: ' + cp.secondCommute.doorToTargetMins + 'm'"></div>

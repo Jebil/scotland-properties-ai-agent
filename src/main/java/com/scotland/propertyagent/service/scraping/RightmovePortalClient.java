@@ -3,6 +3,7 @@ package com.scotland.propertyagent.service.scraping;
 import com.appplatform.scraping.HeadlessChromeService;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
+import com.scotland.propertyagent.model.SearchFilterRequest;
 import com.scotland.propertyagent.service.app.StationCommuteService;
 import com.scotland.propertyagent.service.app.UkPostcodeGeocodingClient;
 import jakarta.annotation.PreDestroy;
@@ -213,6 +214,42 @@ public class RightmovePortalClient {
         double baseRmRadius = normalizeRightmoveRadius(radiusMiles);
         List<RightmoveCorridor> selected = new ArrayList<>();
         Set<String> seenCodes = new HashSet<>();
+
+        if (SearchFilterRequest.isWholeScotlandLabel(locTrimmed)) {
+            List<Map.Entry<String, Double>> scotlandRegions = List.of(
+                Map.entry("Highland", 0.0),
+                Map.entry("Aberdeenshire", 0.0),
+                Map.entry("Perth and Kinross", 0.0),
+                Map.entry("Argyll and Bute", 0.0),
+                Map.entry("Stirling", 15.0),
+                Map.entry("Fife", 0.0),
+                Map.entry("Edinburgh", 20.0),
+                Map.entry("Glasgow", 20.0),
+                Map.entry("Scottish Borders", 0.0),
+                Map.entry("Dumfries and Galloway", 0.0)
+            );
+            boolean glasgowResolved = false;
+            for (Map.Entry<String, Double> reg : scotlandRegions) {
+                RightmoveCorridor match = lookupRightmoveTypeahead(reg.getKey(), reg.getValue());
+                if (match != null && seenCodes.add(match.code())) {
+                    selected.add(match);
+                    if ("Glasgow".equalsIgnoreCase(reg.getKey())) {
+                        glasgowResolved = true;
+                    }
+                }
+            }
+            if (selected.isEmpty()) {
+                RightmoveCorridor scotMatch = lookupRightmoveTypeahead("Scotland", 0.0);
+                if (scotMatch != null && seenCodes.add(scotMatch.code())) {
+                    selected.add(scotMatch);
+                } else if (seenCodes.add("REGION^550")) {
+                    selected.add(new RightmoveCorridor("REGION^550", "Greater Glasgow", 55.8609, -4.2514, 7.5, 20.0));
+                }
+            } else if (!glasgowResolved && seenCodes.add("REGION^550")) {
+                selected.add(new RightmoveCorridor("REGION^550", "Greater Glasgow", 55.8609, -4.2514, 7.5, 20.0));
+            }
+            return selected;
+        }
 
         if (!isCentralGlasgow) {
             RightmoveCorridor directMatch = lookupRightmoveTypeahead(locTrimmed, baseRmRadius);

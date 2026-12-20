@@ -167,6 +167,10 @@ public class PropertyScoringEngine {
         List<String> compromised = new ArrayList<>();
 
         boolean isRuralMode = "RURAL_QUIET".equalsIgnoreCase(filterRequest.searchMode());
+        boolean isWholeScotland = filterRequest.isWholeScotland();
+        String areaLabel = (schoolAndArea != null && schoolAndArea.councilArea() != null && !schoolAndArea.councilArea().isBlank())
+            ? schoolAndArea.councilArea()
+            : "Scotland";
         Double resolvedAcres = metadata.estimatedPlotAcres() != null
             ? metadata.estimatedPlotAcres()
             : entity.getEstimatedPlotAcres();
@@ -188,8 +192,11 @@ public class PropertyScoringEngine {
             String acresSnippet = resolvedAcres != null ? String.format(Locale.ROOT, " (~%.2f acres)", resolvedAcres).replace(".00 acres)", " acres)") : "";
             String gatedSnippet = resolvedGated ? " • Gated" : "";
             String outbSnippet = Boolean.TRUE.equals(metadata.hasOutbuildingsOrLandUse()) ? " • Outbuildings" : "";
+            String locationSuffix = isWholeScotland
+                ? " (" + areaLabel + " • Whole Scotland)"
+                : " (" + transit.distanceFromTargetMiles() + " mi from " + transit.targetDestination() + ")";
             matched.add("Land & Quiet Life: " + resolvedLandCat + acresSnippet + " • " + resolvedSettingPrivacy
-                + gatedSnippet + outbSnippet + " (" + transit.distanceFromTargetMiles() + " mi from " + transit.targetDestination() + ")");
+                + gatedSnippet + outbSnippet + locationSuffix);
         } else {
             matched.add("Best transit to " + transit.targetDestination() + ": " + transit.transitRouteSummary());
 
@@ -247,7 +254,9 @@ public class PropertyScoringEngine {
             } else {
                 dynamicScore = basePoints;
                 matched.add(isRuralMode
-                    ? "No soft criteria active — filtered by Scottish Postcode Range & Land Cutoffs + Price Value"
+                    ? (isWholeScotland
+                        ? "No soft criteria active — filtered across Whole Scotland by Property Type, Budget & Land Cutoffs + Price Value"
+                        : "No soft criteria active — filtered by Scottish Postcode Range & Land Cutoffs + Price Value")
                     : "No soft layout rules active — filtered by Sidebar Cutoffs & ranked by Public Transport (" + transit.doorToTargetMins() + "m, " + transit.servicesPerHourPeak() + "/hr) + Price Value");
             }
         } else {
@@ -357,7 +366,7 @@ public class PropertyScoringEngine {
             overallScore = Math.max(0, Math.min(100, rawOverall));
         }
         String verdict = isRuralMode
-            ? generateRuralVerdict(entity.getPropertyType(), metadata, resolvedAcres, resolvedLandCat, resolvedSettingPrivacy, resolvedGated, transit, schoolAndArea, costBreakdown, overallScore, activeCriteriaCount, criteriaMatchedCount, criteriaCompromisedCount, missedMustHaveCount)
+            ? generateRuralVerdict(entity.getPropertyType(), metadata, resolvedAcres, resolvedLandCat, resolvedSettingPrivacy, resolvedGated, transit, schoolAndArea, costBreakdown, overallScore, activeCriteriaCount, criteriaMatchedCount, criteriaCompromisedCount, missedMustHaveCount, isWholeScotland)
             : generateVerdict(entity.getPropertyType(), metadata, transit, secondSummary, schoolAndArea, costBreakdown, overallScore, activeCriteriaCount, criteriaMatchedCount, criteriaCompromisedCount, missedMustHaveCount);
 
         List<String> allImageUrls = parseStringList(entity.getAllImagesJson(), entity.getThumbnailUrl());
@@ -513,7 +522,7 @@ public class PropertyScoringEngine {
             penalty += 8;
             compromised.add(entity.getBedrooms() + " bedrooms below " + filterRequest.minBedrooms() + "-bed sidebar minimum");
         }
-        if (filterRequest.radiusMiles() > 0 && transit.distanceFromTargetMiles() > filterRequest.radiusMiles()) {
+        if (!filterRequest.isWholeScotland() && filterRequest.radiusMiles() > 0 && transit.distanceFromTargetMiles() > filterRequest.radiusMiles()) {
             penalty += 6;
             compromised.add("Distance " + transit.distanceFromTargetMiles() + " mi exceeds " + filterRequest.radiusMiles() + " mi sidebar radius");
         }
@@ -1209,7 +1218,8 @@ public class PropertyScoringEngine {
             int activeCriteriaCount,
             int matchedCount,
             int compromisedCount,
-            int missedMustHaveCount) {
+            int missedMustHaveCount,
+            boolean isWholeScotland) {
         String mustHaveCapClause = missedMustHaveCount > 0
             ? (" (capped: " + missedMustHaveCount + " Must-Have missed)")
             : "";
@@ -1227,17 +1237,18 @@ public class PropertyScoringEngine {
         String areaLabel = (schoolAndArea != null && schoolAndArea.councilArea() != null && !schoolAndArea.councilArea().isBlank())
             ? schoolAndArea.councilArea()
             : "Scotland";
+        String locationClause = isWholeScotland
+            ? String.format("Location: %s (Whole Scotland).", areaLabel)
+            : String.format("%.1f mi from %s (%s).", transit.distanceFromTargetMiles(), transit.targetDestination(), areaLabel);
 
         return String.format(
-            "Scored %d/100%s across %d active criteria (%d matched, %d compromises). %.1f mi from %s (%s). Land & setting: %s%s • %s. Est. upfront cash £%,d (closing ~£%,d, LBTT £%,d).%s",
+            "Scored %d/100%s across %d active criteria (%d matched, %d compromises). %s Land & setting: %s%s • %s. Est. upfront cash £%,d (closing ~£%,d, LBTT £%,d).%s",
             overallScore,
             mustHaveCapClause,
             activeCriteriaCount,
             matchedCount,
             compromisedCount,
-            transit.distanceFromTargetMiles(),
-            transit.targetDestination(),
-            areaLabel,
+            locationClause,
             resolvedLandCat,
             acresText,
             resolvedSettingPrivacy,

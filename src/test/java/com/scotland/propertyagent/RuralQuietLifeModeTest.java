@@ -8,6 +8,7 @@ import com.scotland.propertyagent.model.ExtractedPropertyMetadata;
 import com.scotland.propertyagent.model.RankedPropertyResponse;
 import com.scotland.propertyagent.model.SearchFilterRequest;
 import com.scotland.propertyagent.repository.IndexedPropertyRepository;
+import com.scotland.propertyagent.security.CurrentUser;
 import com.scotland.propertyagent.service.ai.HeuristicMetadataExtractor;
 import com.scotland.propertyagent.service.ai.OllamaAgentService;
 import com.scotland.propertyagent.service.app.BuyerWorkflowService;
@@ -19,9 +20,11 @@ import com.scotland.propertyagent.service.app.PropertyScoringEngine;
 import com.scotland.propertyagent.service.app.StationCommuteService;
 import com.scotland.propertyagent.service.app.UkPostcodeGeocodingClient;
 import com.scotland.propertyagent.service.app.UserProfileService;
+import com.scotland.propertyagent.service.schedule.DailyScheduleConsolidator;
 import com.scotland.propertyagent.service.scraping.OnTheMarketPortalClient;
 import com.scotland.propertyagent.service.scraping.PortalListingCandidate;
 import com.scotland.propertyagent.service.scraping.RightmovePortalClient;
+import com.scotland.propertyagent.service.scraping.ScrapeJobCoordinator;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -606,5 +609,270 @@ class RuralQuietLifeModeTest {
         RightmovePortalClient failingClient = new RightmovePortalClient(emptyChrome, stationService, om, "TestAgent");
         List<RightmovePortalClient.RightmoveCorridor> unresolved = failingClient.resolveCorridors("IV2", 40.0);
         assertTrue(unresolved.isEmpty(), "Expected empty corridor list instead of Greater Glasgow fallback, got: " + unresolved);
+    }
+
+    @Test
+    void wholeScotlandScopeHelpersDistinguishQuietLifeOptionalCenterFromCommuterMode() {
+        assertTrue(SearchFilterRequest.isWholeScotlandLabel("Whole Scotland"));
+        assertTrue(SearchFilterRequest.isWholeScotlandLabel("  whole   scotland "));
+        assertTrue(SearchFilterRequest.isWholeScotlandLabel("All of Scotland"));
+        assertTrue(SearchFilterRequest.isWholeScotlandLabel("Scotland"));
+        assertTrue(SearchFilterRequest.isWholeScotlandLabel("scotland-wide"));
+        assertFalse(SearchFilterRequest.isWholeScotlandLabel("Glasgow Central"));
+        assertFalse(SearchFilterRequest.isWholeScotlandLabel("PH15 2AB"));
+        assertFalse(SearchFilterRequest.isWholeScotlandLabel(""));
+        assertFalse(SearchFilterRequest.isWholeScotlandLabel(null));
+
+        SearchFilterRequest ruralBlank = new SearchFilterRequest(
+            "", 15.0, List.of("Detached", "Cottage", "Farmhouse"), List.of(), 0, 600_000, 2, 45,
+            false, false, List.of(), "rightmove", false,
+            null, 45, null, null, 15, false, false, 0, "ALL",
+            "RURAL_QUIET", 0.0, false, false
+        );
+        assertTrue(ruralBlank.isWholeScotland());
+
+        SearchFilterRequest ruralNull = new SearchFilterRequest(
+            null, 15.0, List.of("Detached"), List.of(), 0, 600_000, 2, 45,
+            false, false, List.of(), "rightmove", false,
+            null, 45, null, null, 15, false, false, 0, "ALL",
+            "RURAL_QUIET", 0.0, false, false
+        );
+        assertTrue(ruralNull.isWholeScotland());
+
+        SearchFilterRequest ruralExplicit = new SearchFilterRequest(
+            "Scotland", 15.0, List.of("Detached"), List.of(), 0, 600_000, 2, 45,
+            false, false, List.of(), "rightmove", false,
+            null, 45, null, null, 15, false, false, 0, "ALL",
+            "RURAL_QUIET", 0.0, false, false
+        );
+        assertTrue(ruralExplicit.isWholeScotland());
+
+        SearchFilterRequest ruralPostcode = new SearchFilterRequest(
+            "PH15 2AB", 15.0, List.of("Detached"), List.of(), 0, 600_000, 2, 45,
+            false, false, List.of(), "rightmove", false,
+            null, 45, null, null, 15, false, false, 0, "ALL",
+            "RURAL_QUIET", 0.0, false, false
+        );
+        assertFalse(ruralPostcode.isWholeScotland());
+
+        SearchFilterRequest commuterBlank = new SearchFilterRequest(
+            "", 15.0, List.of("Detached"), List.of("Train"), 2, 500_000, 2, 45,
+            false, false, List.of(), "rightmove", false
+        );
+        assertFalse(commuterBlank.isWholeScotland(), "Blank centerLocation in COMMUTER mode must not become Whole Scotland");
+    }
+
+    @Test
+    void wholeScotlandQuietLifeRanksBestHomesAcrossAllRegionsWithoutRadiusCutoff() {
+        StationCommuteService stationService = new StationCommuteService(new OsmOverpassTransitClient(om), om);
+        ScotlandSchoolAndAreaService schoolService = new ScotlandSchoolAndAreaService(om);
+        PropertyScoringEngine scoringEngine = new PropertyScoringEngine(
+            om, null, schoolService, new com.scotland.propertyagent.service.app.ScottishOfferAndLbttService()
+        );
+        OllamaAgentService ollama = new OllamaAgentService(
+            om, null, new HeuristicMetadataExtractor(), scoringEngine, "gemma4:e2b", "gemma4:e2b", 1280, 768, 4
+        );
+        IndexedPropertyRepository repo = (IndexedPropertyRepository) Proxy.newProxyInstance(
+            IndexedPropertyRepository.class.getClassLoader(),
+            new Class[]{IndexedPropertyRepository.class},
+            (p, m, a) -> m.getReturnType().equals(long.class) ? 0L : List.of()
+        );
+        PropertyAgentController controller = new PropertyAgentController(
+            repo, stationService, ollama, null, null, new PropertyMetadataCache(),
+            new BuyerWorkflowService(), new HomeReportAnalyzerService(), schoolService, om, null
+        );
+
+        IndexedPropertyEntity highlands = new IndexedPropertyEntity();
+        highlands.setListingId("RM-SCOT-HIGHLAND");
+        highlands.setTitle("5 Bed Farmhouse — Inverness, IV2 6AA");
+        highlands.setAddress("Glen Lane, Inverness, IV2 6AA");
+        highlands.setPropertyType("Farmhouse");
+        highlands.setPriceGbp(520_000);
+        highlands.setBedrooms(5);
+        highlands.setLatitude(57.468);
+        highlands.setLongitude(-4.185);
+        highlands.setNearestStationName("Inverness");
+        highlands.setRawDescription(
+            "Secluded detached farmhouse set in 4 acres with electric gates, stables, barn, wood-burning stove, driveway for 4 cars."
+        );
+
+        IndexedPropertyEntity perthshire = new IndexedPropertyEntity();
+        perthshire.setListingId("RM-SCOT-PERTH");
+        perthshire.setTitle("4 Bed Detached — Aberfeldy, PH15 2AB");
+        perthshire.setAddress("Loch Road, Aberfeldy, PH15 2AB");
+        perthshire.setPropertyType("Detached");
+        perthshire.setPriceGbp(460_000);
+        perthshire.setBedrooms(4);
+        perthshire.setLatitude(56.621);
+        perthshire.setLongitude(-3.867);
+        perthshire.setNearestStationName("Pitlochry");
+        perthshire.setRawDescription(
+            "Detached country home with 1.5 acres of private grounds, countryside views and log burner."
+        );
+
+        IndexedPropertyEntity galloway = new IndexedPropertyEntity();
+        galloway.setListingId("RM-SCOT-GALLOWAY");
+        galloway.setTitle("3 Bed Cottage — Castle Douglas, DG7 1AA");
+        galloway.setAddress("Moor Lane, Castle Douglas, DG7 1AA");
+        galloway.setPropertyType("Cottage");
+        galloway.setPriceGbp(310_000);
+        galloway.setBedrooms(3);
+        galloway.setLatitude(54.941);
+        galloway.setLongitude(-3.930);
+        galloway.setNearestStationName("Dumfries");
+        galloway.setRawDescription(
+            "Stone cottage in a rural setting with generous wrap-around gardens and outdoor space."
+        );
+
+        List<IndexedPropertyEntity> allHomes = List.of(galloway, perthshire, highlands);
+
+        SearchFilterRequest blankRuralReq = new SearchFilterRequest(
+            "", 5.0, // small radius must be ignored for Whole Scotland
+            List.of("Detached", "Cottage", "Farmhouse"),
+            List.of("Train"), 6, 650_000, 2, 20, true, true,
+            List.of(), "rightmove", false,
+            null, 45, null, null, 15, false, false, 0, "ALL",
+            "RURAL_QUIET", 0.0, false, false
+        );
+
+        List<RankedPropertyResponse> rankedBlank = controller.filterAndRankCandidates(
+            blankRuralReq, allHomes, Map.of(), allHomes.size()
+        );
+        assertEquals(3, rankedBlank.size(), "All 3 homes across Highlands, Perthshire, and Galloway must pass without radius filtering");
+        assertEquals("RM-SCOT-HIGHLAND", rankedBlank.get(0).listingId(), "Highest Quiet Life/land home should rank #1");
+        assertEquals("Whole Scotland", rankedBlank.get(0).targetDestination());
+        assertTrue(rankedBlank.get(0).aiFamilyVerdict().contains("Whole Scotland"));
+        assertFalse(rankedBlank.get(0).aiFamilyVerdict().contains("mi from Glasgow Central"));
+        assertTrue(rankedBlank.get(0).matchedCriteria().get(0).contains("Whole Scotland"));
+
+        SearchFilterRequest explicitScotReq = new SearchFilterRequest(
+            "Whole Scotland", 5.0,
+            List.of("Detached", "Cottage", "Farmhouse"),
+            List.of(), 0, 650_000, 2, 45, false, false,
+            List.of(), "rightmove", false,
+            null, 45, null, null, 15, false, false, 0, "ALL",
+            "RURAL_QUIET", 0.0, false, false
+        );
+        List<RankedPropertyResponse> rankedExplicit = controller.filterAndRankCandidates(
+            explicitScotReq, allHomes, Map.of(), allHomes.size()
+        );
+        assertEquals(rankedBlank.stream().map(RankedPropertyResponse::listingId).toList(),
+            rankedExplicit.stream().map(RankedPropertyResponse::listingId).toList());
+    }
+
+    @Test
+    void wholeScotlandPortalCorridorsAndUrlsCoverAllOfScotland() {
+        StationCommuteService stationService = new StationCommuteService(new OsmOverpassTransitClient(om), om);
+        class StubScotlandRightmoveClient extends RightmovePortalClient {
+            StubScotlandRightmoveClient() {
+                super(null, stationService, om, "TestAgent");
+            }
+            @Override
+            protected RightmoveCorridor lookupRightmoveTypeahead(String rawLocation, double queryRadiusMiles) {
+                return switch (rawLocation) {
+                    case "Highland" -> new RightmoveCorridor("REGION^61380", "Highland", 57.5, -4.5, 40.0, queryRadiusMiles);
+                    case "Edinburgh" -> new RightmoveCorridor("REGION^475", "Edinburgh", 55.95, -3.19, 10.0, queryRadiusMiles);
+                    case "Aberdeenshire" -> new RightmoveCorridor("REGION^61372", "Aberdeenshire", 57.2, -2.5, 30.0, queryRadiusMiles);
+                    default -> null;
+                };
+            }
+        }
+        StubScotlandRightmoveClient rmClient = new StubScotlandRightmoveClient();
+        List<RightmovePortalClient.RightmoveCorridor> corridors = rmClient.resolveCorridors("Whole Scotland", 15.0);
+        assertTrue(corridors.stream().anyMatch(c -> "REGION^61380".equals(c.code())));
+        assertTrue(corridors.stream().anyMatch(c -> "REGION^475".equals(c.code())));
+        assertTrue(corridors.stream().anyMatch(c -> "REGION^61372".equals(c.code())));
+        assertTrue(corridors.stream().anyMatch(c -> "REGION^550".equals(c.code())),
+            "Greater Glasgow should be added when Glasgow typeahead returns null");
+
+        OnTheMarketPortalClient otmClient = new OnTheMarketPortalClient(om, "TestAgent");
+        assertEquals("scotland", otmClient.toLocationSlug("Whole Scotland"));
+        List<String> slugs = otmClient.resolveCorridorSlugs("Whole Scotland", 15.0);
+        assertTrue(slugs.contains("scotland") && slugs.contains("highland") && slugs.contains("dumfries-and-galloway"));
+
+        String urlPage0 = otmClient.buildSearchUrl("scotland", 0.0, Set.of("Detached", "Cottage"), 500_000, 2, 0);
+        assertFalse(urlPage0.contains("radius="), "radius= should be omitted when radiusMiles <= 0: " + urlPage0);
+        assertTrue(urlPage0.contains("/for-sale/houses/scotland/?max-price=500000&min-bedrooms=2"), urlPage0);
+
+        String urlPage1 = otmClient.buildSearchUrl("scotland", 0.0, Set.of("Detached"), 500_000, 2, 1);
+        assertFalse(urlPage1.contains("radius="), urlPage1);
+        assertTrue(urlPage1.contains("/for-sale/houses/scotland/?page=2&max-price=500000&min-bedrooms=2"), urlPage1);
+
+        String localUrl = otmClient.buildSearchUrl("ph15", 20.0, Set.of("Detached"), 500_000, 2, 0);
+        assertTrue(localUrl.contains("?radius=20.0&max-price=500000&min-bedrooms=2"), localUrl);
+    }
+
+    @Test
+    void wholeScotlandCoordinatorCoverageUserPreferencesAndScheduleConsolidation() {
+        // 1. Coordinator allows standard user to submit Whole Scotland without 25 mi radius rejection
+        StationCommuteService stationService = new StationCommuteService(new OsmOverpassTransitClient(om), om);
+        ScrapeJobCoordinator coordinator = new ScrapeJobCoordinator(null, stationService, om, false);
+        CurrentUser stdUser = new CurrentUser("user-1", "u@example.com", "Buyer", "USER", "LOCAL_DEV");
+
+        ScrapeJobCoordinator.SubmitOutcome outcome = coordinator.submitScrapeRequest(
+            stdUser,
+            new ScrapeJobCoordinator.ScrapeSubmitRequest("Whole Scotland", 40.0, "all", List.of("Detached", "Cottage"), 600_000, 2),
+            false
+        );
+        assertTrue(outcome.accepted(), "Standard user should be allowed to queue Whole Scotland scrape");
+        assertTrue(outcome.message().contains("Whole Scotland"), outcome.message());
+
+        // Local sweep is covered by queued Whole Scotland sweep
+        ScrapeJobCoordinator.CoverageCheckResult localCov = coordinator.checkCoverage(
+            stdUser,
+            new ScrapeJobCoordinator.ScrapeSubmitRequest("Glasgow Central", 15.0, "rightmove", List.of("Detached"), 500_000, 2)
+        );
+        assertTrue(localCov.covered(), "Local Glasgow sweep should be covered by Whole Scotland job");
+        assertTrue(localCov.coveredByLabel().contains("Whole Scotland"), localCov.coveredByLabel());
+
+        // Reverse: local-only coordinator must NOT cover Whole Scotland
+        ScrapeJobCoordinator localOnlyCoord = new ScrapeJobCoordinator(null, stationService, om, false);
+        localOnlyCoord.submitScrapeRequest(
+            stdUser,
+            new ScrapeJobCoordinator.ScrapeSubmitRequest("Glasgow Central", 20.0, "all", List.of(), 0, 0),
+            false
+        );
+        ScrapeJobCoordinator.CoverageCheckResult wholeCov = localOnlyCoord.checkCoverage(
+            stdUser,
+            new ScrapeJobCoordinator.ScrapeSubmitRequest("Whole Scotland", 40.0, "all", List.of(), 0, 0)
+        );
+        assertFalse(wholeCov.covered(), "Local sweep must not cover Whole Scotland request");
+
+        // 2. UserProfileService persists Whole Scotland for RURAL_QUIET and keeps Glasgow Central for COMMUTER
+        UserProfileService profileService = new UserProfileService();
+        UserProfileService.UserPreferencesDto ruralBlankSaved = profileService.savePreferences(
+            "ws-rural-user",
+            new UserProfileService.UserPreferencesDto(
+                "", 15.0, 45, List.of("Train"), 1, "", 45, List.of("Train"),
+                600_000, 2, List.of("Detached", "Cottage"), "all",
+                false, false, null, 15, false, false, 0, List.of(), "light", true,
+                "RURAL_QUIET", 0.0, false, false
+            )
+        );
+        assertEquals("Whole Scotland", ruralBlankSaved.centerLocation());
+
+        UserProfileService.UserPreferencesDto commuterBlankSaved = profileService.savePreferences(
+            "ws-commuter-user",
+            new UserProfileService.UserPreferencesDto(
+                "", 15.0, 45, List.of("Train"), 2, "", 45, List.of("Train"),
+                500_000, 2, List.of("Detached"), "rightmove",
+                false, false, null, 15, false, false, 0, List.of(), "light", true,
+                "COMMUTER", 0.0, false, false
+            )
+        );
+        assertEquals("Glasgow Central", commuterBlankSaved.centerLocation());
+
+        // 3. DailyScheduleConsolidator consolidates local sweeps into Whole Scotland (never vice versa)
+        DailyScheduleConsolidator consolidator = new DailyScheduleConsolidator();
+        List<DailyScheduleConsolidator.ConsolidatedSweep> sweeps = consolidator.consolidate(List.of(
+            new DailyScheduleConsolidator.ScheduleSpec("user-local", "Glasgow Central", 55.8591, -4.2581, 20.0, "rightmove", List.of("Detached"), 450_000, 2),
+            new DailyScheduleConsolidator.ScheduleSpec("user-scot", "Whole Scotland", 56.4907, -4.2026, 40.0, "onthemarket", List.of("Cottage", "Farmhouse"), 700_000, 1)
+        ));
+        assertEquals(1, sweeps.size(), "Whole Scotland should absorb local Glasgow sweep into 1 consolidated sweep");
+        assertEquals("Whole Scotland", sweeps.get(0).centerLocation());
+        assertEquals("all", sweeps.get(0).portalProvider());
+        assertEquals(700_000, sweeps.get(0).maxPrice());
+        assertEquals(1, sweeps.get(0).minBedrooms());
+        assertEquals(2, sweeps.get(0).mergedScheduleCount());
     }
 }

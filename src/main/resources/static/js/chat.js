@@ -331,6 +331,12 @@
                         this.loadSuggestions().catch(() => {});
                     }
                 }
+                if (this.filters.searchMode === 'RURAL_QUIET'
+                        && window.PropertyAgentState
+                        && typeof window.PropertyAgentState.isWholeScotlandText === 'function'
+                        && window.PropertyAgentState.isWholeScotlandText(this.filters.centerLocation)) {
+                    this.filters.centerLocation = '';
+                }
                 if (action.filters && Object.prototype.hasOwnProperty.call(action.filters, 'offersOverPremiumPct')) {
                     const pct = action.filters.offersOverPremiumPct;
                     const nextVal = (pct === null || pct === undefined || pct === '') ? 'AUTO' : String(pct);

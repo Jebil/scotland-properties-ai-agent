@@ -382,6 +382,9 @@ window.PropertyAgentState = (function () {
             if (!['COMMUTER', 'RURAL_QUIET'].includes(merged.searchMode)) {
                 merged.searchMode = 'COMMUTER';
             }
+            if (merged.searchMode === 'RURAL_QUIET' && isWholeScotlandText(merged.centerLocation)) {
+                merged.centerLocation = '';
+            }
             if (!['rightmove', 'onthemarket', 'all'].includes(merged.portalProvider)) {
                 merged.portalProvider = defaults.portalProvider;
             }
@@ -454,6 +457,11 @@ window.PropertyAgentState = (function () {
 
     function normalizeModeKey(mode) {
         return String(mode || '').trim().toUpperCase() === 'RURAL_QUIET' ? 'RURAL_QUIET' : 'COMMUTER';
+    }
+
+    function isWholeScotlandText(val) {
+        const norm = String(val || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        return /^(whole scotland|all scotland|all of scotland|scotland|scotland-wide|scotland wide)$/.test(norm);
     }
 
     function sanitizeCriteriaArray(list) {
@@ -554,11 +562,16 @@ window.PropertyAgentState = (function () {
                     ? sanitizeCriteriaArray(profile.dynamicCriteria)
                     : (Array.isArray(existing.dynamicCriteria) ? sanitizeCriteriaArray(existing.dynamicCriteria) : [])
             };
-            const center = (typeof profile.centerLocation === 'string' && profile.centerLocation.trim())
-                ? profile.centerLocation.trim()
-                : ((typeof existing.centerLocation === 'string' && existing.centerLocation.trim()) ? existing.centerLocation.trim() : '');
-            if (center) {
-                saved.centerLocation = center;
+            const hasCenterProp = Object.prototype.hasOwnProperty.call(profile, 'centerLocation');
+            if (hasCenterProp) {
+                const rawCenter = typeof profile.centerLocation === 'string' ? profile.centerLocation.trim() : '';
+                if (key === 'RURAL_QUIET' && (!rawCenter || isWholeScotlandText(rawCenter))) {
+                    saved.centerLocation = 'Whole Scotland';
+                } else if (rawCenter) {
+                    saved.centerLocation = rawCenter;
+                }
+            } else if (typeof existing.centerLocation === 'string' && existing.centerLocation.trim()) {
+                saved.centerLocation = existing.centerLocation.trim();
             }
             if (typeof profile.radiusMiles === 'number' && Number.isFinite(profile.radiusMiles)) {
                 saved.radiusMiles = Math.min(50, Math.max(0.5, profile.radiusMiles));
@@ -667,6 +680,9 @@ window.PropertyAgentState = (function () {
                     priority: ['MUST_HAVE', 'HIGH', 'MEDIUM', 'NICE_TO_HAVE'].includes(c.priority) ? c.priority : 'HIGH'
                 }));
         }
+        if (target.searchMode === 'RURAL_QUIET' && isWholeScotlandText(target.centerLocation)) {
+            target.centerLocation = '';
+        }
         target.bypassHardFilters = false;
         return target;
     }
@@ -679,6 +695,7 @@ window.PropertyAgentState = (function () {
         VIEWING_STATUS_OPTIONS: VIEWING_STATUS_OPTIONS,
         ALLOWED_PAGE_SIZES: ALLOWED_PAGE_SIZES,
         RURAL_ONLY_PRESET_RULES: RURAL_ONLY_PRESET_RULES,
+        isWholeScotlandText: isWholeScotlandText,
         setActiveUserId: setActiveUserId,
         stripLeakedRuralPresetCriteria: stripLeakedRuralPresetCriteria,
         loadModeProfile: loadModeProfile,

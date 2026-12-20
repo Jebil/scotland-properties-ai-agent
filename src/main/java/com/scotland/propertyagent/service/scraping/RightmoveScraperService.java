@@ -3,6 +3,7 @@ package com.scotland.propertyagent.service.scraping;
 import com.appplatform.scraping.HeadlessChromeService;
 import com.scotland.propertyagent.entity.ScrapeQueueEntity;
 import com.scotland.propertyagent.model.ExtractedPropertyMetadata;
+import com.scotland.propertyagent.model.SearchFilterRequest;
 import com.scotland.propertyagent.repository.IndexedPropertyRepository;
 import com.scotland.propertyagent.service.ai.OllamaAgentService;
 import com.scotland.propertyagent.service.ai.PropertyEmbeddingService;
@@ -267,7 +268,11 @@ public class RightmoveScraperService {
             List<String> propertyTypes,
             int maxPrice,
             int minBedrooms) {
-        String resolvedCenter = (centerLocation == null || centerLocation.isBlank()) ? "Glasgow Central" : centerLocation.trim();
+        String resolvedCenter = (centerLocation == null || centerLocation.isBlank())
+            ? "Glasgow Central"
+            : (SearchFilterRequest.isWholeScotlandLabel(centerLocation)
+                ? SearchFilterRequest.WHOLE_SCOTLAND_LABEL
+                : centerLocation.trim());
         double resolvedRadius = (!Double.isFinite(radiusMiles) || radiusMiles <= 0)
             ? 15.0
             : Math.max(0.5, Math.min(50.0, radiusMiles));
@@ -628,12 +633,15 @@ public class RightmoveScraperService {
             ? String.format(Locale.ROOT, " (%d existing checked%s) •",
                 skipped, priceChanges > 0 ? ", " + priceChanges + " price changes synced" : "")
             : " •";
-        String status = String.format(Locale.ROOT,
-            "Indexed %d new live properties across %d portal pages within %.1f mi of %s%s %d total in local PostgreSQL",
-            newlyIndexed, stateTracker.getTotalPagesFetched(), radiusMiles,
-            (centerLocation == null || centerLocation.isBlank() ? "Glasgow" : centerLocation),
-            skippedInfo, totalCount
-        );
+        String status = SearchFilterRequest.isWholeScotlandLabel(centerLocation)
+            ? String.format(Locale.ROOT,
+                "Indexed %d new live properties across %d portal pages across Whole Scotland%s %d total in local PostgreSQL",
+                newlyIndexed, stateTracker.getTotalPagesFetched(), skippedInfo, totalCount)
+            : String.format(Locale.ROOT,
+                "Indexed %d new live properties across %d portal pages within %.1f mi of %s%s %d total in local PostgreSQL",
+                newlyIndexed, stateTracker.getTotalPagesFetched(), radiusMiles,
+                (centerLocation == null || centerLocation.isBlank() ? "Glasgow" : centerLocation),
+                skippedInfo, totalCount);
         log.info(status);
         return new ScrapePassResult(newlyIndexed, totalCount, status);
     }
@@ -1063,7 +1071,8 @@ public class RightmoveScraperService {
                 }
                 int humanPage = pageIdx + 1;
                 stateTracker.updateDiscoveryPageStart("OnTheMarket", loc, oneBasedIdx, totalCorridors, humanPage, newlyDiscoveredCounter.get());
-                String url = otmClient.buildSearchUrl(loc, radiusMiles, allowedTypes, maxPrice, minBedrooms, pageIdx);
+                double otmRadius = SearchFilterRequest.isWholeScotlandLabel(centerLocation) ? 0.0 : radiusMiles;
+                String url = otmClient.buildSearchUrl(loc, otmRadius, allowedTypes, maxPrice, minBedrooms, pageIdx);
 
                 try {
                     String nextDataJson = fetchWithBoundedJitterRetry(

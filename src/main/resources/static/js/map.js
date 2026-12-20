@@ -99,6 +99,20 @@ window.ScotlandTransitMap = (function () {
             return [55.8591, -4.2581];
         }
 
+        function isWholeScotlandView() {
+            if (state.mapData && state.mapData.wholeScotland === true) {
+                return true;
+            }
+            const f = state.filters;
+            if (f && f.searchMode === 'RURAL_QUIET') {
+                const raw = String(f.centerLocation || '').trim();
+                if (!raw || /^(whole\s+scotland|all\s+(of\s+)?scotland|scotland(-wide|\s+wide)?)$/i.test(raw)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         function dynamicMilesPerDegLon() {
             const lat = Number.isFinite(state.centerLat) ? state.centerLat : 55.86;
             const cosLat = Math.max(0.35, Math.cos((lat * Math.PI) / 180.0));
@@ -142,11 +156,15 @@ window.ScotlandTransitMap = (function () {
             state.hoverItem = null;
             const size = canvasSize();
             const cCoords = safeCenterCoords();
-            const pts = [[cCoords[0], cCoords[1]]];
+            const wholeScot = isWholeScotlandView();
+            const pts = [];
 
-            const sc = state.mapData && state.mapData.secondCenterCoords;
-            if (Array.isArray(sc) && isValidCoord(sc[0], sc[1]) && state.filters.secondCenterLocation) {
-                pts.push([sc[0], sc[1]]);
+            if (!wholeScot) {
+                pts.push([cCoords[0], cCoords[1]]);
+                const sc = state.mapData && state.mapData.secondCenterCoords;
+                if (Array.isArray(sc) && isValidCoord(sc[0], sc[1]) && state.filters.secondCenterLocation) {
+                    pts.push([sc[0], sc[1]]);
+                }
             }
             for (const p of state.properties) {
                 if (p && isValidCoord(p.latitude, p.longitude)) {
@@ -154,11 +172,23 @@ window.ScotlandTransitMap = (function () {
                 }
             }
 
+            if (wholeScot && pts.length === 0) {
+                state.centerLat = 56.65;
+                state.centerLon = -4.15;
+                state.pixelsPerMile = Math.max(1.2, Math.min(4.0, (Math.min(size.width, size.height) * 0.8) / 260));
+                render();
+                return;
+            }
+
             if (pts.length <= 1) {
-                state.centerLat = cCoords[0];
-                state.centerLon = cCoords[1];
-                const radius = Math.max(3.0, Number(state.filters.radiusMiles) || 15.0);
-                state.pixelsPerMile = Math.max(5.5, Math.min(48.0, (Math.min(size.width, size.height) * 0.42) / radius));
+                state.centerLat = wholeScot ? pts[0][0] : cCoords[0];
+                state.centerLon = wholeScot ? pts[0][1] : cCoords[1];
+                if (wholeScot) {
+                    state.pixelsPerMile = Math.max(1.2, Math.min(4.0, (Math.min(size.width, size.height) * 0.8) / 260));
+                } else {
+                    const radius = Math.max(3.0, Number(state.filters.radiusMiles) || 15.0);
+                    state.pixelsPerMile = Math.max(5.5, Math.min(48.0, (Math.min(size.width, size.height) * 0.42) / radius));
+                }
                 render();
                 return;
             }
@@ -175,7 +205,7 @@ window.ScotlandTransitMap = (function () {
 
             const spanMilesX = Math.max(2.5, (maxLon - minLon) * MILES_PER_DEG_LON * 1.35);
             const spanMilesY = Math.max(2.5, (maxLat - minLat) * MILES_PER_DEG_LAT * 1.35);
-            state.pixelsPerMile = Math.max(5.0, Math.min(55.0, Math.min(size.width / spanMilesX, size.height / spanMilesY)));
+            state.pixelsPerMile = Math.max(1.2, Math.min(55.0, Math.min(size.width / spanMilesX, size.height / spanMilesY)));
             render();
         }
 
@@ -213,7 +243,10 @@ window.ScotlandTransitMap = (function () {
                 ctx.fillRect(0, 0, width, height);
 
                 // Subtle mile grid lines
-                const gridStepMiles = state.pixelsPerMile >= 22 ? 1 : (state.pixelsPerMile >= 10 ? 2 : 5);
+                const gridStepMiles = state.pixelsPerMile >= 22 ? 1
+                    : (state.pixelsPerMile >= 10 ? 2
+                        : (state.pixelsPerMile >= 4 ? 5
+                            : (state.pixelsPerMile >= 2 ? 10 : 25)));
                 const gridPx = gridStepMiles * state.pixelsPerMile;
                 ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
                 ctx.lineWidth = 1;
@@ -224,9 +257,10 @@ window.ScotlandTransitMap = (function () {
                     ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(width, y); ctx.stroke();
                 }
 
+                const wholeScot = isWholeScotlandView();
                 const cCoords = safeCenterCoords();
                 const distFromGlasgow = haversineApproxMiles(cCoords[0], cCoords[1], 55.8591, -4.2581);
-                const isOuterRuralView = (state.filters && state.filters.searchMode === 'RURAL_QUIET') || distFromGlasgow > 25.0;
+                const isOuterRuralView = wholeScot || (state.filters && state.filters.searchMode === 'RURAL_QUIET') || distFromGlasgow > 25.0;
 
                 // 2. River Clyde geographic orientation ribbon (shown around Greater Glasgow)
                 if (!isOuterRuralView) {
@@ -247,7 +281,7 @@ window.ScotlandTransitMap = (function () {
 
                 // 3. Search Radius Circle around Partner A Target
                 const centerPt = project(cCoords[0], cCoords[1], width, height);
-                if (state.layers.radius && (Number(state.filters.radiusMiles) || 0) > 0) {
+                if (!wholeScot && state.layers.radius && (Number(state.filters.radiusMiles) || 0) > 0) {
                     const radiusPx = state.filters.radiusMiles * state.pixelsPerMile;
                     ctx.beginPath();
                     ctx.arc(centerPt.x, centerPt.y, radiusPx, 0, Math.PI * 2);
@@ -413,17 +447,19 @@ window.ScotlandTransitMap = (function () {
                 }
 
                 // 7. Partner A & Partner B Commute Destination Hubs
-                drawHubMarker(ctx, centerPt.x, centerPt.y, '#22d3ee', 'A', state.filters.centerLocation || 'Glasgow Central');
                 let secondPt = null;
-                const sc = state.mapData && state.mapData.secondCenterCoords;
-                if (state.filters.secondCenterLocation && Array.isArray(sc) && isValidCoord(sc[0], sc[1])) {
-                    secondPt = project(sc[0], sc[1], width, height);
-                    drawHubMarker(ctx, secondPt.x, secondPt.y, '#c084fc', 'B', state.filters.secondCenterLocation);
+                if (!wholeScot) {
+                    drawHubMarker(ctx, centerPt.x, centerPt.y, '#22d3ee', 'A', state.filters.centerLocation || 'Glasgow Central');
+                    const sc = state.mapData && state.mapData.secondCenterCoords;
+                    if (state.filters.secondCenterLocation && Array.isArray(sc) && isValidCoord(sc[0], sc[1])) {
+                        secondPt = project(sc[0], sc[1], width, height);
+                        drawHubMarker(ctx, secondPt.x, secondPt.y, '#c084fc', 'B', state.filters.secondCenterLocation);
+                    }
                 }
 
                 // 8. Selected Property Commute Vector Lines (to Partner A & Partner B)
                 const selectedProp = state.properties.find(p => p && p.listingId === state.selectedListingId);
-                if (selectedProp && isValidCoord(selectedProp.latitude, selectedProp.longitude)) {
+                if (!wholeScot && selectedProp && isValidCoord(selectedProp.latitude, selectedProp.longitude)) {
                     const sp = project(selectedProp.latitude, selectedProp.longitude, width, height);
                     ctx.save();
                     try {
@@ -486,6 +522,11 @@ window.ScotlandTransitMap = (function () {
                     ctx.textBaseline = 'middle';
                     ctx.fillText(String(score), pt.x, pt.y + 0.5);
 
+                    const isRuralTooltip = state.filters && state.filters.searchMode === 'RURAL_QUIET';
+                    const ruralMeta = [
+                        prop.estimatedPlotAcres ? ('~' + prop.estimatedPlotAcres + ' acres') : (prop.landSizeCategory || ''),
+                        (prop.schoolAndArea && prop.schoolAndArea.councilArea) || ''
+                    ].filter(Boolean).join(' • ');
                     hitTargets.push({
                         kind: 'property',
                         x: pt.x,
@@ -495,7 +536,9 @@ window.ScotlandTransitMap = (function () {
                         title: (isShortlisted ? '⭐ ' : '') + (prop.address || 'Property') + ' (' + score + '/100)',
                         subtitle: '£' + Number(prop.priceGbp || 0).toLocaleString()
                             + ' • ' + (prop.bedrooms || 0) + ' bed'
-                            + ' • ' + (prop.doorToTargetMins || 0) + 'm via ' + (prop.bestTransitMode || 'Transit')
+                            + (isRuralTooltip
+                                ? (ruralMeta ? (' • ' + ruralMeta) : ' • Scotland')
+                                : (' • ' + (prop.doorToTargetMins || 0) + 'm via ' + (prop.bestTransitMode || 'Transit')))
                     });
                 }
 
@@ -566,7 +609,10 @@ window.ScotlandTransitMap = (function () {
         }
 
         function drawScaleBar(ctx, width, height, pxPerMile) {
-            const miles = pxPerMile >= 25 ? 1 : (pxPerMile >= 12 ? 2 : 5);
+            const miles = pxPerMile >= 25 ? 1
+                : (pxPerMile >= 12 ? 2
+                    : (pxPerMile >= 5 ? 5
+                        : (pxPerMile >= 2.2 ? 10 : 25)));
             const barW = miles * pxPerMile;
             const x = 14;
             const y = height - 14;
@@ -673,7 +719,7 @@ window.ScotlandTransitMap = (function () {
                     const mx = ps.midX - rect.left;
                     const my = ps.midY - rect.top;
                     const before = unproject(mx, my, rect.width || 680, rect.height || 420);
-                    state.pixelsPerMile = Math.max(4.0, Math.min(85.0, state.pixelsPerMile * (ps.dist / lastPinchDist)));
+                    state.pixelsPerMile = Math.max(1.2, Math.min(85.0, state.pixelsPerMile * (ps.dist / lastPinchDist)));
                     const after = unproject(mx, my, rect.width || 680, rect.height || 420);
                     state.centerLat += (before.lat - after.lat);
                     state.centerLon += (before.lon - after.lon);
@@ -750,7 +796,7 @@ window.ScotlandTransitMap = (function () {
             const my = e.clientY - rect.top;
             const before = unproject(mx, my, rect.width || 680, rect.height || 420);
             const factor = e.deltaY < 0 ? 1.18 : (1.0 / 1.18);
-            state.pixelsPerMile = Math.max(4.0, Math.min(85.0, state.pixelsPerMile * factor));
+            state.pixelsPerMile = Math.max(1.2, Math.min(85.0, state.pixelsPerMile * factor));
             const after = unproject(mx, my, rect.width || 680, rect.height || 420);
             state.centerLat += (before.lat - after.lat);
             state.centerLon += (before.lon - after.lon);
@@ -811,7 +857,7 @@ window.ScotlandTransitMap = (function () {
             },
             zoomBy: function (factor) {
                 state.hoverItem = null;
-                state.pixelsPerMile = Math.max(4.0, Math.min(85.0, state.pixelsPerMile * factor));
+                state.pixelsPerMile = Math.max(1.2, Math.min(85.0, state.pixelsPerMile * factor));
                 render();
             },
             fitBounds: fitBounds,

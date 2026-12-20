@@ -648,11 +648,13 @@ public class PropertyAgentController {
     public Map<String, Object> getTransitMapData(
             @RequestParam(required = false) String center,
             @RequestParam(required = false) String secondCenter) {
+        boolean wholeScotland = SearchFilterRequest.isWholeScotlandLabel(center);
         double[] primaryCoords = stationService.resolveCenterCoordinates(
             (center == null || center.isBlank()) ? "Glasgow Central" : center
         );
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("centerCoords", primaryCoords);
+        payload.put("wholeScotland", wholeScotland);
         if (secondCenter != null && !secondCenter.isBlank()) {
             payload.put("secondCenterCoords", stationService.resolveCenterCoordinates(secondCenter));
         }
@@ -1167,10 +1169,13 @@ public class PropertyAgentController {
         String provider = request.portalProvider() != null && !request.portalProvider().isBlank()
             ? request.portalProvider().trim().toLowerCase(Locale.ROOT)
             : "rightmove";
+        String effectiveCenter = request.isWholeScotland()
+            ? SearchFilterRequest.WHOLE_SCOTLAND_LABEL
+            : request.centerLocation();
 
         if (scrapeJobCoordinator == null) {
             RightmoveScraperService.ScrapeJobStatus status = scraperService.startBackgroundScrape(
-                request.centerLocation(),
+                effectiveCenter,
                 request.radiusMiles(),
                 provider,
                 request.propertyTypes(),
@@ -1185,7 +1190,7 @@ public class PropertyAgentController {
         ScrapeJobCoordinator.SubmitOutcome outcome = scrapeJobCoordinator.submitScrapeRequest(
             user,
             new ScrapeJobCoordinator.ScrapeSubmitRequest(
-                request.centerLocation(),
+                effectiveCenter,
                 request.radiusMiles(),
                 provider,
                 request.propertyTypes(),
@@ -1217,16 +1222,20 @@ public class PropertyAgentController {
         String provider = request.portalProvider() != null && !request.portalProvider().isBlank()
             ? request.portalProvider().trim().toLowerCase(Locale.ROOT)
             : "rightmove";
+        boolean isWholeScotland = request.isWholeScotland();
+        String effectiveCenter = isWholeScotland
+            ? SearchFilterRequest.WHOLE_SCOTLAND_LABEL
+            : request.centerLocation();
         if (scrapeJobCoordinator == null) {
             return new ScrapeJobCoordinator.CoverageCheckResult(
                 false, null, null, null, ScrapeJobCoordinator.USER_MAX_RADIUS_MILES,
-                !user.isAdmin() && request.radiusMiles() > ScrapeJobCoordinator.USER_MAX_RADIUS_MILES
+                !user.isAdmin() && !isWholeScotland && request.radiusMiles() > ScrapeJobCoordinator.USER_MAX_RADIUS_MILES
             );
         }
         return scrapeJobCoordinator.checkCoverage(
             user,
             new ScrapeJobCoordinator.ScrapeSubmitRequest(
-                request.centerLocation(),
+                effectiveCenter,
                 request.radiusMiles(),
                 provider,
                 request.propertyTypes(),
@@ -1462,6 +1471,8 @@ public class PropertyAgentController {
         boolean showAllInDb = Boolean.TRUE.equals(request.bypassHardFilters()) || isDedicatedWorkflowTab;
 
         boolean isRuralMode = "RURAL_QUIET".equalsIgnoreCase(request.searchMode());
+        boolean isWholeScotland = request.isWholeScotland();
+        String effectiveCenter = isWholeScotland ? SearchFilterRequest.WHOLE_SCOTLAND_LABEL : request.centerLocation();
         double minPlotAcres = request.minPlotAcres() != null ? request.minPlotAcres() : 0.0;
         boolean reqSubstantialLand = Boolean.TRUE.equals(request.requireSubstantialLand());
         boolean reqGated = Boolean.TRUE.equals(request.requireGated());
@@ -1475,20 +1486,30 @@ public class PropertyAgentController {
             : 45;
         int maxUpfrontCash = request.maxUpfrontCashGbp() != null ? request.maxUpfrontCashGbp() : 0;
 
-        double[] resolvedCenterCoords = resolveCenterCoordsWithMedianFallback(request.centerLocation(), candidates, showAllInDb);
-        double[] prePrimaryTargetCoords = stationService.resolveCenterCoordinates(request.centerLocation());
+        double[] resolvedCenterCoords = isWholeScotland
+            ? null
+            : resolveCenterCoordsWithMedianFallback(request.centerLocation(), candidates, showAllInDb);
+        double[] prePrimaryTargetCoords = stationService.resolveCenterCoordinates(effectiveCenter);
         double[] preSecondTargetCoords = hasSecondCommuter
             ? stationService.resolveCenterCoordinates(request.secondCenterLocation())
             : null;
 
         Comparator<RankedPropertyResponse> rankComparator = isRuralMode
-            ? Comparator.comparingInt(PropertyAgentController::countMissedMustHaves)
-                .thenComparing(Comparator.comparingInt(RankedPropertyResponse::overallScore).reversed())
-                .thenComparing((a, b) -> Double.compare(
-                    b.estimatedPlotAcres() != null ? b.estimatedPlotAcres() : -1.0,
-                    a.estimatedPlotAcres() != null ? a.estimatedPlotAcres() : -1.0))
-                .thenComparingDouble(RankedPropertyResponse::distanceFromTargetMiles)
-                .thenComparingInt(RankedPropertyResponse::priceGbp)
+            ? (isWholeScotland
+                ? Comparator.comparingInt(PropertyAgentController::countMissedMustHaves)
+                    .thenComparing(Comparator.comparingInt(RankedPropertyResponse::overallScore).reversed())
+                    .thenComparing(Comparator.comparingInt(RankedPropertyResponse::ruralScore).reversed())
+                    .thenComparing((a, b) -> Double.compare(
+                        b.estimatedPlotAcres() != null ? b.estimatedPlotAcres() : -1.0,
+                        a.estimatedPlotAcres() != null ? a.estimatedPlotAcres() : -1.0))
+                    .thenComparingInt(RankedPropertyResponse::priceGbp)
+                : Comparator.comparingInt(PropertyAgentController::countMissedMustHaves)
+                    .thenComparing(Comparator.comparingInt(RankedPropertyResponse::overallScore).reversed())
+                    .thenComparing((a, b) -> Double.compare(
+                        b.estimatedPlotAcres() != null ? b.estimatedPlotAcres() : -1.0,
+                        a.estimatedPlotAcres() != null ? a.estimatedPlotAcres() : -1.0))
+                    .thenComparingDouble(RankedPropertyResponse::distanceFromTargetMiles)
+                    .thenComparingInt(RankedPropertyResponse::priceGbp))
             : Comparator.comparingInt(PropertyAgentController::countMissedMustHaves)
                 .thenComparing(Comparator.comparingInt(RankedPropertyResponse::overallScore).reversed())
                 .thenComparingInt(RankedPropertyResponse::doorToTargetMins)
@@ -1505,7 +1526,7 @@ public class PropertyAgentController {
                 };
             })
             .filter(p -> showAllInDb || allowedTypesLower.isEmpty() || (p.getPropertyType() != null && allowedTypesLower.contains(p.getPropertyType().toLowerCase(Locale.ROOT))))
-            .filter(p -> showAllInDb || resolvedCenterCoords == null || request.radiusMiles() <= 0
+            .filter(p -> showAllInDb || isWholeScotland || resolvedCenterCoords == null || request.radiusMiles() <= 0
                 || stationService.calculateDistanceFromCoordsMiles(resolvedCenterCoords, p) <= request.radiusMiles())
             .filter(p -> showAllInDb || request.maxPrice() <= 0 || p.getPriceGbp() <= request.maxPrice())
             .filter(p -> showAllInDb || request.minBedrooms() <= 0 || p.getBedrooms() >= request.minBedrooms())
@@ -1550,7 +1571,7 @@ public class PropertyAgentController {
 
         log.info("Re-rank executed: tab={}, target='{}'{}, modes={}, minFreq={}/hr, {} active criteria {}{} -> {}/{} DB properties displayed. Top 3: [{}]",
             workflowTab,
-            request.centerLocation(),
+            effectiveCenter,
             hasSecondCommuter ? " + PartnerB='" + request.secondCenterLocation() + "'" : "",
             request.transportModes(),
             minFreq,
@@ -1681,8 +1702,11 @@ public class PropertyAgentController {
         }
 
         StationProfile defaultStation = stationService.resolveStation(entity.getNearestStationName());
+        String effectiveTarget = request.isWholeScotland()
+            ? SearchFilterRequest.WHOLE_SCOTLAND_LABEL
+            : request.centerLocation();
         StationCommuteService.TransitEvaluation transit = stationService.evaluateBestPublicTransport(
-            entity, defaultStation, request.centerLocation(), request.transportModes(), prePrimaryTargetCoords
+            entity, defaultStation, effectiveTarget, request.transportModes(), prePrimaryTargetCoords
         );
         StationCommuteService.TransitEvaluation secondTransit = hasSecondCommuter
             ? stationService.evaluateBestPublicTransport(

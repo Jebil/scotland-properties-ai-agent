@@ -7,6 +7,7 @@ import com.scotland.propertyagent.service.app.BuyerWorkflowService;
 import com.scotland.propertyagent.service.app.StationCommuteService;
 
 import com.scotland.propertyagent.model.BuyerWorkflowState;
+import com.scotland.propertyagent.model.SearchFilterRequest;
 import com.scotland.propertyagent.security.CurrentUser;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -624,7 +625,7 @@ public class ChatAssistantService {
         sb.append("""
             You are the AI assistant inside the 'Glasgow & Scotland Property AI Agent', a local app that supports TWO buyer modes:
             - COMMUTER mode: ranks houses for sale around Greater Glasgow for family & transit commuters.
-            - RURAL_QUIET ('Quiet Life & Country') mode: helps buyers across Scotland find detached houses with substantial land/outdoor space, gated privacy, cottages, and farmhouses within a chosen radius of any Scottish postcode (e.g. PH15, FK8, G83, ML11, DG7, AB35, IV2, TD1).
+            - RURAL_QUIET ('Quiet Life & Country') mode: helps buyers across Scotland find detached houses with substantial land/outdoor space, gated privacy, cottages, and farmhouses. In this mode centerLocation is OPTIONAL: leave blank or set 'Whole Scotland' to search all of Scotland for the best homes, or pass any Scottish postcode/region (e.g. PH15, FK8, G83, ML11, DG7, AB35, IV2, TD1) with a radius.
             Today is %s.
             
             RULES & CAPABILITIES:
@@ -1465,8 +1466,18 @@ public class ChatAssistantService {
         if (radius != null && radius >= 0.5 && radius <= 50.0) {
             filters.put("radiusMiles", radius);
         }
-        String center = str(args.get("centerLocation"));
-        if (!center.isBlank()) filters.put("centerLocation", center);
+        String searchMode = str(args.get("searchMode")).toUpperCase(Locale.ROOT);
+        boolean isRuralMode = "RURAL_QUIET".equals(searchMode);
+        if (args.containsKey("centerLocation")) {
+            String center = str(args.get("centerLocation"));
+            if (SearchFilterRequest.isWholeScotlandLabel(center)) {
+                filters.put("centerLocation", SearchFilterRequest.WHOLE_SCOTLAND_LABEL);
+            } else if (!center.isBlank()) {
+                filters.put("centerLocation", center);
+            } else if (isRuralMode) {
+                filters.put("centerLocation", SearchFilterRequest.WHOLE_SCOTLAND_LABEL);
+            }
+        }
         Boolean reqPr = parseOptionalBoolean(args.get("requireFreeStationParking"));
         if (reqPr != null) filters.put("requireFreeStationParking", reqPr);
         Boolean reqCatA = parseOptionalBoolean(args.get("requireStepFreeCategoryA"));
@@ -1486,7 +1497,6 @@ public class ChatAssistantService {
         if (Set.of("ALL", "SHORTLISTED", "HIDDEN").contains(workflowFilter)) {
             filters.put("workflowFilter", workflowFilter);
         }
-        String searchMode = str(args.get("searchMode")).toUpperCase(Locale.ROOT);
         if (Set.of("COMMUTER", "RURAL_QUIET").contains(searchMode)) {
             filters.put("searchMode", searchMode);
         }

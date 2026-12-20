@@ -46,6 +46,33 @@ public record SearchFilterRequest(
     Boolean requireSubstantialLand,
     Boolean requireGated
 ) {
+    public static final String WHOLE_SCOTLAND_LABEL = "Whole Scotland";
+
+    public static boolean isWholeScotlandLabel(String location) {
+        if (location == null) {
+            return false;
+        }
+        String norm = location.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
+        return norm.equals("whole scotland")
+            || norm.equals("all scotland")
+            || norm.equals("all of scotland")
+            || norm.equals("scotland")
+            || norm.equals("scotland-wide")
+            || norm.equals("scotland wide");
+    }
+
+    public static boolean isWholeScotlandScope(String centerLocation, String searchMode) {
+        if (isWholeScotlandLabel(centerLocation)) {
+            return true;
+        }
+        return "RURAL_QUIET".equalsIgnoreCase(searchMode)
+            && (centerLocation == null || centerLocation.isBlank());
+    }
+
+    public boolean isWholeScotland() {
+        return isWholeScotlandScope(centerLocation, searchMode);
+    }
+
     @JsonCreator(mode = JsonCreator.Mode.PROPERTIES)
     public SearchFilterRequest {
         if (portalProvider == null || portalProvider.isBlank()) {

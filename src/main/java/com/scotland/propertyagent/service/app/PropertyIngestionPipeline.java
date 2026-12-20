@@ -3,6 +3,7 @@ package com.scotland.propertyagent.service.app;
 import com.scotland.propertyagent.entity.IndexedPropertyEntity;
 import com.scotland.propertyagent.entity.ScrapeQueueEntity;
 import com.scotland.propertyagent.model.ExtractedPropertyMetadata;
+import com.scotland.propertyagent.model.SearchFilterRequest;
 import com.scotland.propertyagent.model.StationProfile;
 import com.scotland.propertyagent.repository.IndexedPropertyRepository;
 import com.scotland.propertyagent.service.ai.HeuristicMetadataExtractor;
@@ -739,11 +740,21 @@ public class PropertyIngestionPipeline {
                     StationCommuteService.NearestStationMatch stationMatch =
                         stationService.resolveNearestStation(item.latitude(), item.longitude(), item.address());
 
-                    double distFromTarget = (item.latitude() != 0.0 && item.longitude() != 0.0)
-                        ? stationService.calculateDistanceFromCenterMiles(centerLocation, item.latitude(), item.longitude())
-                        : stationMatch.distanceFromCentralMiles();
-                    if (distFromTarget > maxRadiusMiles) {
-                        continue;
+                    boolean isWholeScotland = SearchFilterRequest.isWholeScotlandLabel(centerLocation);
+                    if (isWholeScotland) {
+                        if (item.latitude() != 0.0 && item.longitude() != 0.0) {
+                            if (item.latitude() < 54.5 || item.latitude() > 61.0
+                                    || item.longitude() < -8.8 || item.longitude() > -0.5) {
+                                continue;
+                            }
+                        }
+                    } else {
+                        double distFromTarget = (item.latitude() != 0.0 && item.longitude() != 0.0)
+                            ? stationService.calculateDistanceFromCenterMiles(centerLocation, item.latitude(), item.longitude())
+                            : stationMatch.distanceFromCentralMiles();
+                        if (distFromTarget > maxRadiusMiles) {
+                            continue;
+                        }
                     }
 
                     registerDedupeRecord(new DedupeRecord(
@@ -979,11 +990,21 @@ public class PropertyIngestionPipeline {
                     StationCommuteService.NearestStationMatch stationMatch =
                         stationService.resolveNearestStation(item.latitude(), item.longitude(), item.address());
 
-                    double distFromTarget = (item.latitude() != 0.0 && item.longitude() != 0.0)
-                        ? stationService.calculateDistanceFromCenterMiles(centerLocation, item.latitude(), item.longitude())
-                        : stationMatch.distanceFromCentralMiles();
-                    if (distFromTarget > maxRadiusMiles) {
-                        continue;
+                    boolean isWholeScotland = SearchFilterRequest.isWholeScotlandLabel(centerLocation);
+                    if (isWholeScotland) {
+                        if (item.latitude() != 0.0 && item.longitude() != 0.0) {
+                            if (item.latitude() < 54.5 || item.latitude() > 61.0
+                                    || item.longitude() < -8.8 || item.longitude() > -0.5) {
+                                continue;
+                            }
+                        }
+                    } else {
+                        double distFromTarget = (item.latitude() != 0.0 && item.longitude() != 0.0)
+                            ? stationService.calculateDistanceFromCenterMiles(centerLocation, item.latitude(), item.longitude())
+                            : stationMatch.distanceFromCentralMiles();
+                        if (distFromTarget > maxRadiusMiles) {
+                            continue;
+                        }
                     }
 
                     CompletableFuture<OsmOverpassTransitClient.NearbyBusTransitInfo> busFuture =

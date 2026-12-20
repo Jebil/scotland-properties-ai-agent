@@ -5,6 +5,7 @@ import com.scotland.propertyagent.security.CloudflareAccessJwtVerifier;
 import com.scotland.propertyagent.security.CurrentUser;
 import com.scotland.propertyagent.security.LocalSessionAuthService;
 import com.scotland.propertyagent.security.RequestUserContext;
+import jakarta.annotation.PostConstruct;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.Cookie;
@@ -61,6 +62,15 @@ public class CloudflareAccessAuthFilter extends OncePerRequestFilter {
         this.jwtVerifier = jwtVerifier;
         this.appUserService = appUserService;
         this.localAuthService = localAuthService;
+    }
+
+    @PostConstruct
+    void logStartupAuthMode() {
+        if (enabled && (jwtVerifier == null || !jwtVerifier.isConfigured())) {
+            log.error("Cloudflare Zero Trust Access is ENABLED but CF_ACCESS_TEAM_DOMAIN or CF_ACCESS_AUD is missing — remote requests will return 401.");
+        } else if (enabled) {
+            log.info("Cloudflare Zero Trust Access ENABLED (localLoopbackBypass={}).", allowLocalBypass);
+        }
     }
 
     @Override
@@ -163,6 +173,7 @@ public class CloudflareAccessAuthFilter extends OncePerRequestFilter {
         if ("/".equals(path)
                 || "/index.html".equals(path)
                 || "/manifest.json".equals(path)
+                || "/sw.js".equals(path)
                 || "/favicon.ico".equals(path)
                 || "/robots.txt".equals(path)
                 || "/api/auth/status".equals(path)

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.scotland.propertyagent.entity.IndexedPropertyEntity;
+import com.scotland.propertyagent.model.SearchFilterRequest;
 import com.scotland.propertyagent.model.StationProfile;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,6 +32,8 @@ public class StationCommuteService {
     public static final double GLASGOW_CENTRAL_LON = -4.2581;
     public static final double GLASGOW_QUEEN_ST_LAT = 55.8623;
     public static final double GLASGOW_QUEEN_ST_LON = -4.2512;
+    public static final double SCOTLAND_CENTER_LAT = 56.4907;
+    public static final double SCOTLAND_CENTER_LON = -4.2026;
     public static final double MAX_PAID_PARKING_MILES = 2.0;
     public static final double WALKABLE_STATION_MAX_MILES = 0.65;
     public static final Path RUNTIME_TIMETABLE_PATH = Path.of("data", "rail-schedule", "scotrail-timetable.json");
@@ -1034,6 +1037,9 @@ public class StationCommuteService {
     public Optional<double[]> resolveCenterCoordinatesOptional(String centerLocation) {
         if (centerLocation == null || centerLocation.isBlank()) {
             return Optional.of(new double[]{GLASGOW_CENTRAL_LAT, GLASGOW_CENTRAL_LON});
+        }
+        if (SearchFilterRequest.isWholeScotlandLabel(centerLocation)) {
+            return Optional.of(new double[]{SCOTLAND_CENTER_LAT, SCOTLAND_CENTER_LON});
         }
         String trimmed = centerLocation.trim();
         UkPostcodeGeocodingClient geocoder = this.postcodeGeocodingClient;

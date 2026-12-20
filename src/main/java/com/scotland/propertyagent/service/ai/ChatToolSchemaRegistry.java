@@ -91,7 +91,7 @@ public final class ChatToolSchemaRegistry {
         filterProps.put("maxPrice", prop("integer", "Max price GBP"));
         filterProps.put("minBedrooms", prop("integer", "Minimum bedrooms"));
         filterProps.put("radiusMiles", prop("number", "Search radius in miles from centerLocation"));
-        filterProps.put("centerLocation", prop("string", "Commute target, e.g. 'Glasgow Central'"));
+        filterProps.put("centerLocation", prop("string", "Commute target (e.g. 'Glasgow Central'), or optional in RURAL_QUIET mode: 'Whole Scotland' or empty string to search all of Scotland, or a Scottish postcode (e.g. 'PH15')"));
         filterProps.put("maxDoorToCentralCommuteMins", prop("integer", "Max door-to-target commute minutes"));
         filterProps.put("minServicesPerHour", prop("integer", "Minimum peak services per hour"));
         filterProps.put("requireFreeStationParking", prop("boolean", "Require free station Park & Ride"));

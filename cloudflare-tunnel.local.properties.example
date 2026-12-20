@@ -7,8 +7,13 @@ public.url=https://homes.jebilkuruvila.stream
 # Strong local login passcode for public access (overrides default 2026)
 local.admin.password=
 
-# Optional: Cloudflare Zero Trust Access (Email OTP / Google login)
+# Cloudflare Zero Trust Access (Google Auth / Email OTP)
+# See CLOUDFLARE_SETUP_GUIDE.md Step 3A & 3B for Google Cloud Console OAuth setup.
 cf.access.enabled=false
+cf.access.allow-local-bypass=true
+# Bare domain or full https:// URL from Zero Trust -> Settings -> Custom Pages
 cf.access.team-domain=
+# 64-char Application Audience (AUD) tag from your Self-hosted Access App -> Overview
 cf.access.aud=
+# Comma-separated Gmail / Google Workspace emails granted ADMIN role (others get USER)
 cf.access.admin-emails=

@@ -6,16 +6,16 @@ Step-by-step production configuration guide for exposing **Scotland Properties**
 
 ## Prerequisites
 
-- A domain added to your Cloudflare account with DNS managed by Cloudflare (for example, `jebilkuruvila.online` or `yourdomain.com`).
+- A domain added to your Cloudflare account with DNS managed by Cloudflare (for example, `jebilkuruvila.stream` or `yourdomain.com`).
 - **Cloudflare Zero Trust Free plan** activated at `https://one.dash.cloudflare.com/` (`\$0/month` for up to 50 Access users; Cloudflare may require a payment method on file for anti-abuse verification).
-- A chosen public hostname, e.g., `homes.jebilkuruvila.online` (or `homes.yourdomain.com`).
+- A chosen public hostname, e.g., `homes.jebilkuruvila.stream` (or `homes.yourdomain.com`).
 
 ---
 
 ## Step 1 — Create the Cloudflare Tunnel & Install `cloudflared`
 
 1. Open **Cloudflare Zero Trust Dashboard** (`one.dash.cloudflare.com`) → **Networks** → **Tunnels** → **Create a tunnel**.
-2. Choose **Cloudflared** → name the tunnel (e.g. `glasgow-homes-aws` or `glasgow-homes-pc`) → click **Save tunnel**.
+2. Choose **Cloudflared** → name the tunnel (e.g. `scotland-homes-aws` or `scotland-homes-pc`) → click **Save tunnel**.
 3. On **Install and run a connector**, pick the OS where the Spring Boot app runs:
 
 ### Option A — Ubuntu / AWS EC2 (Recommended for Option 3 Hybrid)
@@ -60,33 +60,55 @@ Verify on the Cloudflare dashboard that the connector status changes to **HEALTH
 
 ---
 
-## Step 3 — Protect the App with Cloudflare Zero Trust Access
+## Step 3 — Protect the App with Cloudflare Zero Trust Access & Google Auth
 
-1. Locate your **Team Domain**:
-   - Navigate to **Zero Trust** → **Settings** → **Custom Pages** (or **Settings** → **General**).
-   - Copy your team domain host, e.g., `myteam.cloudflareaccess.com` (either bare domain or `https://...` works).
-2. Confirm Login Methods (**Zero Trust** → **Settings** → **Authentication** → **Login methods**):
-   - **One-time PIN** (email verification code) works out of the box.
-   - Optionally configure **Google** or **GitHub** OAuth for single-click login.
-3. Create the Access Application:
+First locate your **Team Domain** in **Zero Trust** (`one.dash.cloudflare.com`) → **Settings** → **Custom Pages** (or **Settings** → **General**), e.g., `myteam.cloudflareaccess.com`.
+
+### Step 3A — Create a Google OAuth 2.0 Client in Google Cloud Console
+
+1. Open [Google Cloud Console](https://console.cloud.google.com/) and select or create a project (e.g. `Scotland Properties Auth`).
+2. Go to **Google Auth Platform / APIs & Services → OAuth consent screen**:
+   - Choose **External** (works with personal `@gmail.com` accounts).
+   - Enter an **App name** (e.g. `Scotland Properties`), **User support email**, and **Developer contact email**.
+   - Under **Authorized domains**, add `cloudflareaccess.com`.
+   - Under **Audience / Test users**, add every Gmail address that should sign in (or click **Publish app** when ready so you don't have to manage a test-user list in Google).
+3. Go to **APIs & Services → Credentials → Create Credentials → OAuth client ID**:
+   - **Application type:** `Web application`
+   - **Name:** `Cloudflare Zero Trust Access`
+   - **Authorized JavaScript origins:** `https://<your-team>.cloudflareaccess.com`
+   - **Authorized redirect URIs:** `https://<your-team>.cloudflareaccess.com/cdn-cgi/access/callback`
+   - Click **Create** and copy the **Client ID** and **Client Secret**.
+
+> [!IMPORTANT]
+> Both the JavaScript origin and redirect URI use your **Cloudflare team domain** (`https://<your-team>.cloudflareaccess.com`), **not** `homes.jebilkuruvila.stream`.
+
+### Step 3B — Connect Google Login & Create the Access App in Cloudflare Zero Trust
+
+1. Add Google as a login method:
+   - Go to **Zero Trust** → **Settings** → **Authentication** → **Login methods** → **Add new** → **Google**.
+   - Paste your Google **Client ID** and **Client Secret**, then click **Save**.
+   - Click **Test** next to **Google** to verify Google returns your email claim cleanly.
+   - *(Optional)* Keep **One-time PIN** enabled as a backup for non-Google emails.
+2. Create the Access Application:
    - Go to **Access** → **Applications** → **Add an application** → **Self-hosted**.
-   - **Application name:** `Glasgow Property AI Agent`
+   - **Application name:** `Scotland Properties`
    - **Session Duration:** `24 hours` (or `7 days`)
-   - **Application domain:** `homes` + `yourdomain.com` *(leave Path empty so `/`, `/api/**`, and `/property-media/**` are all gated)*.
+   - **Application domain:** `homes` + `jebilkuruvila.stream` (or `yourdomain.com`) — *(leave Path empty so `/`, `/api/**`, and `/property-media/**` are all gated)*.
+   - Under **Identity providers**, enable **Google** (and optionally **One-time PIN**).
    - Click **Next**.
-4. Create an **Allow** Policy:
+3. Create an **Allow** Policy:
    - **Policy name:** `Authorized Buyers`
    - **Action:** `Allow`
-   - **Include rules → Emails:** explicitly list your admin email and each invited user email (e.g., `you@gmail.com`, `friend@gmail.com`).
+   - **Include rules → Emails:** explicitly list your admin Gmail and each invited user email (e.g., `you@gmail.com`, `friend@gmail.com`).
    - Do **not** add an "Everyone" rule.
    - Click **Next**.
-5. Cookie & Setup Settings:
+4. Cookie & Setup Settings:
    - Keep **HTTP Only** enabled and **SameSite Cookie Attribute** as `Lax` (required for same-origin `fetch` and `EventSource` SSE streams).
    - Leave **Enable Binding Cookie** off if mobile users switch between Wi-Fi and cellular IPs frequently.
    - Click **Add application**.
-6. **Copy the Application Audience (`AUD`) Tag**:
+5. **Copy the Application Audience (`AUD`) Tag**:
    - Re-open your newly created application → **Overview** tab.
-   - Copy the **Application Audience (AUD) Tag** for `CF_ACCESS_AUD`.
+   - Copy the **Application Audience (AUD) Tag** for `cf.access.aud` / `CF_ACCESS_AUD`.
 
 ---
 
@@ -98,7 +120,7 @@ In the standard **Cloudflare Dashboard** (`dash.cloudflare.com`) for `yourdomain
    - Enable **Always Use HTTPS**.
    - Set **Minimum TLS Version** to `TLS 1.2` (or `TLS 1.3`).
 2. **Caching → Configuration**:
-   - Keep default caching; `/property-media/**` already sets `Cache-Control: private` in [WebMvcConfig.java](src/main/java/com/glasgow/propertyagent/config/WebMvcConfig.java), and SSE streams send `no-cache, no-transform`.
+   - Keep default caching; `/property-media/**` already sets `Cache-Control: private` in [WebMvcConfig.java](src/main/java/com/scotland/propertyagent/config/WebMvcConfig.java), and SSE streams send `no-cache, no-transform`.
 3. **Security → WAF → Rate limiting rules** *(Free tier includes 1 custom rate-limiting rule)*:
    - **Rule name:** `Protect AI and Scrape APIs`
    - **If incoming requests match:**
@@ -138,6 +160,24 @@ All flags map directly to [application.yml](src/main/resources/application.yml#L
 
 > [!IMPORTANT]
 > Ensure PostgreSQL (`5432`) and local `llama-server` instances (`8081`, `8082`) remain bound strictly to `127.0.0.1` and are **never** added to Cloudflare Tunnel Public Hostnames.
+
+### Quick Launch on Windows via `cloudflare-tunnel.local.properties` + `run-app-tunnel.cmd`
+
+Edit your gitignored `cloudflare-tunnel.local.properties` (copied from [cloudflare-tunnel.local.properties.example](cloudflare-tunnel.local.properties.example)):
+
+```properties
+tunnel.token=<already-set>
+public.hostname=homes.jebilkuruvila.stream
+public.url=https://homes.jebilkuruvila.stream
+
+cf.access.enabled=true
+cf.access.allow-local-bypass=true
+cf.access.team-domain=myteam.cloudflareaccess.com
+cf.access.aud=<paste-your-64-char-aud-tag-here>
+cf.access.admin-emails=you@gmail.com
+```
+
+Then launch with **`run-app-tunnel.cmd`** (or `.\run-app.ps1 -PublicTunnel`). The launcher validates `cf.access.team-domain` and `cf.access.aud` before starting Spring Boot and warns if `cf.access.admin-emails` is blank.
 
 ### Example Windows PowerShell Launch Script
 

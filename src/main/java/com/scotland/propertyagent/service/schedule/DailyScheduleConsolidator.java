@@ -1,5 +1,6 @@
 package com.scotland.propertyagent.service.schedule;
 
+import com.scotland.propertyagent.model.SearchFilterRequest;
 import com.scotland.propertyagent.service.scraping.PortalListingCandidate;
 import com.scotland.propertyagent.service.scraping.ScrapeJobCoordinator;
 import org.springframework.stereotype.Service;
@@ -101,6 +102,9 @@ public class DailyScheduleConsolidator {
         List<ScheduleSpec> sorted = specs.stream()
             .filter(Objects::nonNull)
             .sorted((a, b) -> {
+                boolean aWhole = SearchFilterRequest.isWholeScotlandLabel(a.centerLocation());
+                boolean bWhole = SearchFilterRequest.isWholeScotlandLabel(b.centerLocation());
+                if (aWhole != bWhole) return aWhole ? -1 : 1;
                 int rCmp = Double.compare(b.radiusMiles(), a.radiusMiles());
                 if (rCmp != 0) return rCmp;
                 // Uncapped price (0) is widest, so sort it ahead of capped prices
@@ -120,8 +124,17 @@ public class DailyScheduleConsolidator {
         List<MutableSweepGroup> groups = new ArrayList<>();
         for (ScheduleSpec spec : sorted) {
             double specRadius = Math.max(0.5, spec.radiusMiles());
+            boolean specWhole = SearchFilterRequest.isWholeScotlandLabel(spec.centerLocation());
             MutableSweepGroup container = null;
             for (MutableSweepGroup existing : groups) {
+                boolean existingWhole = SearchFilterRequest.isWholeScotlandLabel(existing.centerLocation);
+                if (existingWhole) {
+                    container = existing;
+                    break;
+                }
+                if (specWhole) {
+                    continue;
+                }
                 double dist = ScrapeJobCoordinator.haversineMiles(
                     spec.centerLat(), spec.centerLon(), existing.centerLat, existing.centerLon
                 );

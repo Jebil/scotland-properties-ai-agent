@@ -4,8 +4,19 @@
 window.PropertyAgentApi = (function () {
     async function fetchJson(url, options) {
         const res = await fetch(url, options);
+        if (res.redirected && res.url && res.url.indexOf('cloudflareaccess.com') !== -1) {
+            try {
+                window.dispatchEvent(new CustomEvent('cf-access-expired'));
+            } catch (e) {}
+            throw new Error('Cloudflare Access session expired. Reloading...');
+        }
         if (!res.ok) {
             const errData = await res.json().catch(function () { return {}; });
+            if (res.status === 401 && errData && errData.loginRequired === false) {
+                try {
+                    window.dispatchEvent(new CustomEvent('cf-access-expired'));
+                } catch (e) {}
+            }
             const msg = errData.message || errData.status || errData.error || ('HTTP ' + res.status);
             const err = new Error(msg);
             err.status = res.status;

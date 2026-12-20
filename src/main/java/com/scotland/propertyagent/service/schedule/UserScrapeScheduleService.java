@@ -1,6 +1,7 @@
 package com.scotland.propertyagent.service.schedule;
 
 import com.scotland.propertyagent.entity.UserScrapeScheduleEntity;
+import com.scotland.propertyagent.model.SearchFilterRequest;
 import com.scotland.propertyagent.repository.UserScrapeScheduleRepository;
 import com.scotland.propertyagent.security.CurrentUser;
 import com.scotland.propertyagent.service.app.StationCommuteService;
@@ -110,20 +111,23 @@ public class UserScrapeScheduleService {
         String uid = normalizeUserId(actor);
         boolean isAdmin = actor.isAdmin();
 
+        String center = normalizeCenter(req.centerLocation());
+        boolean isWholeScotland = SearchFilterRequest.isWholeScotlandLabel(center);
         double requestedRadius = req.radiusMiles() != null && Double.isFinite(req.radiusMiles()) && req.radiusMiles() > 0
             ? req.radiusMiles()
             : 15.0;
-        if (!isAdmin && requestedRadius > ScrapeJobCoordinator.USER_MAX_RADIUS_MILES) {
+        if (!isWholeScotland && !isAdmin && requestedRadius > ScrapeJobCoordinator.USER_MAX_RADIUS_MILES) {
             throw new IllegalArgumentException(String.format(Locale.ROOT,
                 "Daily schedule radius %.1f mi exceeds the %.0f mi limit for standard users.",
                 requestedRadius, ScrapeJobCoordinator.USER_MAX_RADIUS_MILES));
         }
-        double effectiveRadius = Math.max(0.5, Math.min(
-            isAdmin ? ScrapeJobCoordinator.ADMIN_MAX_RADIUS_MILES : ScrapeJobCoordinator.USER_MAX_RADIUS_MILES,
-            requestedRadius
-        ));
+        double effectiveRadius = isWholeScotland
+            ? 40.0
+            : Math.max(0.5, Math.min(
+                isAdmin ? ScrapeJobCoordinator.ADMIN_MAX_RADIUS_MILES : ScrapeJobCoordinator.USER_MAX_RADIUS_MILES,
+                requestedRadius
+            ));
 
-        String center = normalizeCenter(req.centerLocation());
         double[] coords = resolveCoordinates(center);
         String provider = DailyScheduleConsolidator.normalizeProvider(req.portalProvider());
         List<String> types = DailyScheduleConsolidator.normalizeTypes(
@@ -168,9 +172,12 @@ public class UserScrapeScheduleService {
         boolean isAdmin = actor.isAdmin();
 
         String center = normalizeCenter(centerLocation);
+        boolean isWholeScotland = SearchFilterRequest.isWholeScotlandLabel(center);
         double[] coords = resolveCoordinates(center);
         double maxCap = isAdmin ? ScrapeJobCoordinator.ADMIN_MAX_RADIUS_MILES : ScrapeJobCoordinator.USER_MAX_RADIUS_MILES;
-        double safeRadius = Math.max(0.5, Math.min(maxCap, Double.isFinite(radiusMiles) && radiusMiles > 0 ? radiusMiles : 15.0));
+        double safeRadius = isWholeScotland
+            ? 40.0
+            : Math.max(0.5, Math.min(maxCap, Double.isFinite(radiusMiles) && radiusMiles > 0 ? radiusMiles : 15.0));
         String normProvider = DailyScheduleConsolidator.normalizeProvider(portalProvider);
         List<String> normTypes = DailyScheduleConsolidator.normalizeTypes(propertyTypes);
         int safeMaxPrice = Math.max(0, maxPrice);
@@ -200,8 +207,13 @@ public class UserScrapeScheduleService {
         double existingLon = existing.getCenterLon() != null ? existing.getCenterLon() : coords[1];
         double shiftDist = ScrapeJobCoordinator.haversineMiles(coords[0], coords[1], existingLat, existingLon);
 
-        // Update geographic center/radius when the new scrape extends beyond the saved schedule circle
-        if (shiftDist + safeRadius > existingRadius + 0.05 || safeRadius >= existingRadius) {
+        boolean existingWholeScotland = SearchFilterRequest.isWholeScotlandLabel(existing.getCenterLocation());
+        if (isWholeScotland) {
+            existing.setCenterLocation(SearchFilterRequest.WHOLE_SCOTLAND_LABEL);
+            existing.setCenterLat(coords[0]);
+            existing.setCenterLon(coords[1]);
+            existing.setRadiusMiles(40.0);
+        } else if (!existingWholeScotland && (shiftDist + safeRadius > existingRadius + 0.05 || safeRadius >= existingRadius)) {
             existing.setCenterLocation(center);
             existing.setCenterLat(coords[0]);
             existing.setCenterLon(coords[1]);
@@ -327,6 +339,7 @@ public class UserScrapeScheduleService {
 
     private static String normalizeCenter(String center) {
         if (center == null || center.isBlank()) return "Glasgow Central";
+        if (SearchFilterRequest.isWholeScotlandLabel(center)) return SearchFilterRequest.WHOLE_SCOTLAND_LABEL;
         String trimmed = center.trim();
         return trimmed.length() > 128 ? trimmed.substring(0, 128) : trimmed;
     }

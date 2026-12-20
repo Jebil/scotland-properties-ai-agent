@@ -98,14 +98,38 @@ if ($PublicTunnel) {
     $CfAccessFlag = if ($TunnelProps.ContainsKey("cf.access.enabled")) { $TunnelProps["cf.access.enabled"].Trim().ToLowerInvariant() } else { "" }
     if ($CfAccessFlag -eq "true") {
         if ([string]::IsNullOrWhiteSpace($env:CF_ACCESS_ENABLED)) { $env:CF_ACCESS_ENABLED = "true" }
-        if ([string]::IsNullOrWhiteSpace($env:CF_ACCESS_TEAM_DOMAIN) -and $TunnelProps.ContainsKey("cf.access.team-domain") -and -not [string]::IsNullOrWhiteSpace($TunnelProps["cf.access.team-domain"])) {
-            $env:CF_ACCESS_TEAM_DOMAIN = $TunnelProps["cf.access.team-domain"].Trim()
+        if ([string]::IsNullOrWhiteSpace($env:CF_ACCESS_TEAM_DOMAIN)) {
+            if ($TunnelProps.ContainsKey("cf.access.team-domain") -and -not [string]::IsNullOrWhiteSpace($TunnelProps["cf.access.team-domain"])) {
+                $env:CF_ACCESS_TEAM_DOMAIN = $TunnelProps["cf.access.team-domain"].Trim()
+            } elseif ($SharedTunnelProps.ContainsKey("cf.access.team-domain") -and -not [string]::IsNullOrWhiteSpace($SharedTunnelProps["cf.access.team-domain"])) {
+                $env:CF_ACCESS_TEAM_DOMAIN = $SharedTunnelProps["cf.access.team-domain"].Trim()
+            }
         }
         if ([string]::IsNullOrWhiteSpace($env:CF_ACCESS_AUD) -and $TunnelProps.ContainsKey("cf.access.aud") -and -not [string]::IsNullOrWhiteSpace($TunnelProps["cf.access.aud"])) {
             $env:CF_ACCESS_AUD = $TunnelProps["cf.access.aud"].Trim()
         }
-        if ([string]::IsNullOrWhiteSpace($env:ADMIN_EMAILS) -and $TunnelProps.ContainsKey("cf.access.admin-emails") -and -not [string]::IsNullOrWhiteSpace($TunnelProps["cf.access.admin-emails"])) {
-            $env:ADMIN_EMAILS = $TunnelProps["cf.access.admin-emails"].Trim()
+        if ([string]::IsNullOrWhiteSpace($env:ADMIN_EMAILS)) {
+            if ($TunnelProps.ContainsKey("cf.access.admin-emails") -and -not [string]::IsNullOrWhiteSpace($TunnelProps["cf.access.admin-emails"])) {
+                $env:ADMIN_EMAILS = $TunnelProps["cf.access.admin-emails"].Trim()
+            } elseif ($SharedTunnelProps.ContainsKey("cf.access.admin-emails") -and -not [string]::IsNullOrWhiteSpace($SharedTunnelProps["cf.access.admin-emails"])) {
+                $env:ADMIN_EMAILS = $SharedTunnelProps["cf.access.admin-emails"].Trim()
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($env:CF_ACCESS_ALLOW_LOCAL_BYPASS) -and $TunnelProps.ContainsKey("cf.access.allow-local-bypass") -and -not [string]::IsNullOrWhiteSpace($TunnelProps["cf.access.allow-local-bypass"])) {
+            $env:CF_ACCESS_ALLOW_LOCAL_BYPASS = $TunnelProps["cf.access.allow-local-bypass"].Trim().ToLowerInvariant()
+        }
+        if ([string]::IsNullOrWhiteSpace($env:CF_ACCESS_TEAM_DOMAIN)) {
+            Write-Host "[X] Cloudflare Zero Trust Access is enabled, but cf.access.team-domain is empty!" -ForegroundColor Red
+            Write-Host "    Set cf.access.team-domain=<your-team>.cloudflareaccess.com in cloudflare-tunnel.local.properties" -ForegroundColor Red
+            exit 1
+        }
+        if ([string]::IsNullOrWhiteSpace($env:CF_ACCESS_AUD)) {
+            Write-Host "[X] Cloudflare Zero Trust Access is enabled, but cf.access.aud is empty!" -ForegroundColor Red
+            Write-Host "    Set cf.access.aud=<64-char-AUD-tag> in cloudflare-tunnel.local.properties" -ForegroundColor Red
+            exit 1
+        }
+        if ([string]::IsNullOrWhiteSpace($env:ADMIN_EMAILS)) {
+            Write-Host "[!] WARNING: cf.access.admin-emails is empty — all Google logins will get standard USER role." -ForegroundColor Yellow
         }
         Write-Host "[+] Cloudflare Zero Trust Access enabled (CF_ACCESS_TEAM_DOMAIN=$($env:CF_ACCESS_TEAM_DOMAIN))" -ForegroundColor Cyan
     } elseif ([string]::IsNullOrWhiteSpace($env:LOCAL_ADMIN_PASSWORD) -and [string]::IsNullOrWhiteSpace($env:PLATFORM_ADMIN_PASSCODE)) {
@@ -134,6 +158,11 @@ if ($PublicTunnel) {
 }
 
 $Passcode = if ($env:LOCAL_ADMIN_PASSWORD) { $env:LOCAL_ADMIN_PASSWORD } elseif ($env:PLATFORM_ADMIN_PASSCODE) { $env:PLATFORM_ADMIN_PASSCODE } else { "2026" }
+$EffectivePasscodeHint = if ($env:CF_ACCESS_ENABLED -eq "true") {
+    "Cloudflare Zero Trust Access (Google / Email OTP)"
+} else {
+    "$Passcode (override with LOCAL_ADMIN_PASSWORD or PLATFORM_ADMIN_PASSCODE)"
+}
 
 Invoke-PlatformAppLauncher `
     -AppName "Scotland Properties" `
@@ -145,7 +174,7 @@ Invoke-PlatformAppLauncher `
     -DbPort 5432 `
     -NeedsLlamaVision `
     -NeedsLlamaEmbeddings `
-    -PasscodeHint "$Passcode (override with LOCAL_ADMIN_PASSWORD or PLATFORM_ADMIN_PASSCODE)" `
+    -PasscodeHint $EffectivePasscodeHint `
     -PublicUrl $PublicTunnelUrl `
     -NoBrowser:$NoBrowser `
     -SkipPrereqCheck:$SkipPrereqCheck `

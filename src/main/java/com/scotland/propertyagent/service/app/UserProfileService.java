@@ -312,8 +312,15 @@ public class UserProfileService {
             entity.setUserId(uid);
         }
 
+        String effectiveMode = "RURAL_QUIET".equalsIgnoreCase(cleanText(req.searchMode(), 32)) ? "RURAL_QUIET" : "COMMUTER";
         String center = cleanText(req.centerLocation(), 128);
-        entity.setCenterLocation(center.isEmpty() ? defaults.centerLocation() : center);
+        if ("RURAL_QUIET".equals(effectiveMode) && (center.isEmpty() || SearchFilterRequest.isWholeScotlandLabel(center))) {
+            entity.setCenterLocation(SearchFilterRequest.WHOLE_SCOTLAND_LABEL);
+        } else if (center.isEmpty() || SearchFilterRequest.isWholeScotlandLabel(center)) {
+            entity.setCenterLocation(defaults.centerLocation());
+        } else {
+            entity.setCenterLocation(center);
+        }
 
         double radius = req.radiusMiles() != null && Double.isFinite(req.radiusMiles())
             ? clampDouble(req.radiusMiles(), 0.5, 50.0)
@@ -348,7 +355,6 @@ public class UserProfileService {
         entity.setFirstTimeBuyer(ftb);
         entity.setMaxUpfrontCashGbp(clampInt(req.maxUpfrontCashGbp(), defaults.maxUpfrontCashGbp(), 0, 10_000_000));
 
-        String effectiveMode = "RURAL_QUIET".equalsIgnoreCase(cleanText(req.searchMode(), 32)) ? "RURAL_QUIET" : "COMMUTER";
         if (req.commuterCriteria() != null) {
             List<SearchFilterRequest.CriterionWeight> sanitizedCommuter = sanitizeCriteria(req.commuterCriteria());
             entity.setCommuterCriteriaJson(toJson(sanitizedCommuter, "[]"));

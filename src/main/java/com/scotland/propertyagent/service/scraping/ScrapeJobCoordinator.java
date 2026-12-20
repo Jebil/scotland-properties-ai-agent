@@ -2,6 +2,7 @@ package com.scotland.propertyagent.service.scraping;
 
 import com.scotland.propertyagent.entity.ScrapeCoverageEnvelopeEntity;
 import com.scotland.propertyagent.entity.ScrapeJobRequestEntity;
+import com.scotland.propertyagent.model.SearchFilterRequest;
 import com.scotland.propertyagent.repository.ScrapeCoverageEnvelopeRepository;
 import com.scotland.propertyagent.repository.ScrapeJobRequestRepository;
 import com.scotland.propertyagent.security.CurrentUser;
@@ -250,7 +251,8 @@ public class ScrapeJobCoordinator {
         boolean isAdmin = actor.isAdmin();
 
         String center = normalizeCenter(rawReq != null ? rawReq.centerLocation() : null);
-        if (UkPostcodeGeocodingClient.looksLikeUkPostcode(center) && !UkPostcodeGeocodingClient.isScottishPostcode(center)) {
+        boolean isWholeScotland = SearchFilterRequest.isWholeScotlandLabel(center);
+        if (!isWholeScotland && UkPostcodeGeocodingClient.looksLikeUkPostcode(center) && !UkPostcodeGeocodingClient.isScottishPostcode(center)) {
             throw new IllegalArgumentException(
                 "Only Scottish postcodes are currently supported for scraping (e.g. G, PA, ML, KA, FK, EH, PH, IV, AB, DD, DG, TD, KY, KW, HS, ZE)."
             );
@@ -258,11 +260,13 @@ public class ScrapeJobCoordinator {
         double requestedRadius = rawReq != null && Double.isFinite(rawReq.radiusMiles()) && rawReq.radiusMiles() > 0
             ? rawReq.radiusMiles()
             : 15.0;
-        if (!isAdmin && requestedRadius > USER_MAX_RADIUS_MILES) {
+        if (!isWholeScotland && !isAdmin && requestedRadius > USER_MAX_RADIUS_MILES) {
             throw new IllegalArgumentException(String.format(Locale.ROOT,
                 "Search radius %.1f mi exceeds the %.0f mi limit for standard users.", requestedRadius, USER_MAX_RADIUS_MILES));
         }
-        double effectiveRadius = Math.max(0.5, Math.min(isAdmin ? ADMIN_MAX_RADIUS_MILES : USER_MAX_RADIUS_MILES, requestedRadius));
+        double effectiveRadius = isWholeScotland
+            ? 40.0
+            : Math.max(0.5, Math.min(isAdmin ? ADMIN_MAX_RADIUS_MILES : USER_MAX_RADIUS_MILES, requestedRadius));
         String provider = normalizeProvider(rawReq != null ? rawReq.portalProvider() : null);
         List<String> types = normalizePropertyTypes(rawReq != null ? rawReq.propertyTypes() : null);
         int maxPrice = rawReq != null ? Math.max(0, rawReq.maxPrice()) : 0;
@@ -340,9 +344,13 @@ public class ScrapeJobCoordinator {
             }
         }
 
-        String msg = position <= 1 && (snapshot.activeJob() == null || Objects.equals(snapshot.activeJob().jobId(), created.getJobId()))
-            ? String.format(Locale.ROOT, "Scrape job #%d started for '%s' (%.1f mi via %s).", created.getJobId(), center, effectiveRadius, provider)
-            : String.format(Locale.ROOT, "Scrape job #%d queued at position #%d for '%s' (%.1f mi via %s).", created.getJobId(), Math.max(1, position), center, effectiveRadius, provider);
+        String msg = isWholeScotland
+            ? (position <= 1 && (snapshot.activeJob() == null || Objects.equals(snapshot.activeJob().jobId(), created.getJobId()))
+                ? String.format(Locale.ROOT, "Scrape job #%d started for 'Whole Scotland' (via %s).", created.getJobId(), provider)
+                : String.format(Locale.ROOT, "Scrape job #%d queued at position #%d for 'Whole Scotland' (via %s).", created.getJobId(), Math.max(1, position), provider))
+            : (position <= 1 && (snapshot.activeJob() == null || Objects.equals(snapshot.activeJob().jobId(), created.getJobId()))
+                ? String.format(Locale.ROOT, "Scrape job #%d started for '%s' (%.1f mi via %s).", created.getJobId(), center, effectiveRadius, provider)
+                : String.format(Locale.ROOT, "Scrape job #%d queued at position #%d for '%s' (%.1f mi via %s).", created.getJobId(), Math.max(1, position), center, effectiveRadius, provider));
 
         return new SubmitOutcome(
             HttpStatus.ACCEPTED,
@@ -397,7 +405,8 @@ public class ScrapeJobCoordinator {
     public CoverageCheckResult checkCoverage(CurrentUser user, ScrapeSubmitRequest rawReq) {
         CurrentUser actor = user != null ? user : CurrentUser.localAdmin();
         String center = normalizeCenter(rawReq != null ? rawReq.centerLocation() : null);
-        if (UkPostcodeGeocodingClient.looksLikeUkPostcode(center) && !UkPostcodeGeocodingClient.isScottishPostcode(center)) {
+        boolean isWholeScotland = SearchFilterRequest.isWholeScotlandLabel(center);
+        if (!isWholeScotland && UkPostcodeGeocodingClient.looksLikeUkPostcode(center) && !UkPostcodeGeocodingClient.isScottishPostcode(center)) {
             throw new IllegalArgumentException(
                 "Only Scottish postcodes are currently supported for scraping (e.g. G, PA, ML, KA, FK, EH, PH, IV, AB, DD, DG, TD, KY, KW, HS, ZE)."
             );
@@ -405,8 +414,10 @@ public class ScrapeJobCoordinator {
         double requestedRadius = rawReq != null && Double.isFinite(rawReq.radiusMiles()) && rawReq.radiusMiles() > 0
             ? rawReq.radiusMiles()
             : 15.0;
-        boolean exceedsLimit = !actor.isAdmin() && requestedRadius > USER_MAX_RADIUS_MILES;
-        double effectiveRadius = Math.max(0.5, Math.min(ADMIN_MAX_RADIUS_MILES, requestedRadius));
+        boolean exceedsLimit = !isWholeScotland && !actor.isAdmin() && requestedRadius > USER_MAX_RADIUS_MILES;
+        double effectiveRadius = isWholeScotland
+            ? 40.0
+            : Math.max(0.5, Math.min(ADMIN_MAX_RADIUS_MILES, requestedRadius));
         double[] coords = resolveCoordinates(center);
         synchronized (queueLock) {
             return checkCoverageLocked(
@@ -656,10 +667,39 @@ public class ScrapeJobCoordinator {
             List<String> covTypes,
             int covMaxPrice,
             int covMinBeds) {
-        // 1. Geometric circle containment
-        double dist = haversineMiles(reqLat, reqLon, covLat, covLon);
-        if (dist + reqRadius > covRadius + RADIUS_TOLERANCE_MILES) {
+        return isEnvelopeCovering(
+            reqLat, reqLon, reqRadius, reqProvider, reqTypes, reqMaxPrice, reqMinBeds,
+            covLat, covLon, covRadius, covProvider, covTypes, covMaxPrice, covMinBeds,
+            false, false
+        );
+    }
+
+    static boolean isEnvelopeCovering(
+            double reqLat,
+            double reqLon,
+            double reqRadius,
+            String reqProvider,
+            List<String> reqTypes,
+            int reqMaxPrice,
+            int reqMinBeds,
+            double covLat,
+            double covLon,
+            double covRadius,
+            String covProvider,
+            List<String> covTypes,
+            int covMaxPrice,
+            int covMinBeds,
+            boolean reqWholeScotland,
+            boolean covWholeScotland) {
+        if (reqWholeScotland && !covWholeScotland) {
             return false;
+        }
+        // 1. Geometric circle containment (skipped when covering sweep spans Whole Scotland)
+        if (!covWholeScotland) {
+            double dist = haversineMiles(reqLat, reqLon, covLat, covLon);
+            if (dist + reqRadius > covRadius + RADIUS_TOLERANCE_MILES) {
+                return false;
+            }
         }
 
         // 2. Provider superset
@@ -716,19 +756,25 @@ public class ScrapeJobCoordinator {
             List<String> reqTypes,
             int reqMaxPrice,
             int reqMinBeds) {
-        boolean exceedsLimit = !actor.isAdmin() && reqRadius > USER_MAX_RADIUS_MILES;
+        boolean reqWholeScotland = SearchFilterRequest.isWholeScotlandLabel(center);
+        boolean exceedsLimit = !reqWholeScotland && !actor.isAdmin() && reqRadius > USER_MAX_RADIUS_MILES;
 
         // First check queued or running jobs so concurrent duplicate/subset work is avoided
         for (ScrapeJobRequestEntity job : loadActiveJobsLocked()) {
             double covLat = job.getCenterLat() != null ? job.getCenterLat() : resolveCoordinates(job.getCenterLocation())[0];
             double covLon = job.getCenterLon() != null ? job.getCenterLon() : resolveCoordinates(job.getCenterLocation())[1];
             List<String> covTypes = fromJsonList(job.getPropertyTypesJson());
+            boolean covWholeScotland = SearchFilterRequest.isWholeScotlandLabel(job.getCenterLocation());
             if (isEnvelopeCovering(
                 reqLat, reqLon, reqRadius, reqProvider, reqTypes, reqMaxPrice, reqMinBeds,
-                covLat, covLon, job.getRadiusMiles(), job.getPortalProvider(), covTypes, job.getMaxPrice(), job.getMinBedrooms()
+                covLat, covLon, job.getRadiusMiles(), job.getPortalProvider(), covTypes, job.getMaxPrice(), job.getMinBedrooms(),
+                reqWholeScotland, covWholeScotland
             )) {
+                String scopeDesc = covWholeScotland
+                    ? "Whole Scotland"
+                    : (job.getCenterLocation() + " " + formatMiles(job.getRadiusMiles()) + " mi");
                 String label = (ScrapeJobRequestEntity.STATUS_RUNNING.equals(job.getStatus()) ? "Active job #" : "Queued job #")
-                    + job.getJobId() + " (" + job.getCenterLocation() + " " + formatMiles(job.getRadiusMiles()) + " mi)";
+                    + job.getJobId() + " (" + scopeDesc + ")";
                 return new CoverageCheckResult(true, job.getCreatedAt(), label, job.getJobId(), USER_MAX_RADIUS_MILES, exceedsLimit);
             }
         }
@@ -744,11 +790,15 @@ public class ScrapeJobCoordinator {
 
         for (ScrapeCoverageEnvelopeEntity env : recent) {
             List<String> covTypes = fromJsonList(env.getPropertyTypesJson());
+            boolean covWholeScotland = SearchFilterRequest.isWholeScotlandLabel(env.getCenterLocation());
             if (isEnvelopeCovering(
                 reqLat, reqLon, reqRadius, reqProvider, reqTypes, reqMaxPrice, reqMinBeds,
-                env.getCenterLat(), env.getCenterLon(), env.getRadiusMiles(), env.getPortalProvider(), covTypes, env.getMaxPrice(), env.getMinBedrooms()
+                env.getCenterLat(), env.getCenterLon(), env.getRadiusMiles(), env.getPortalProvider(), covTypes, env.getMaxPrice(), env.getMinBedrooms(),
+                reqWholeScotland, covWholeScotland
             )) {
-                String label = "Covered sweep: " + env.getCenterLocation() + " (" + formatMiles(env.getRadiusMiles()) + " mi)";
+                String label = covWholeScotland
+                    ? "Covered sweep: Whole Scotland"
+                    : ("Covered sweep: " + env.getCenterLocation() + " (" + formatMiles(env.getRadiusMiles()) + " mi)");
                 return new CoverageCheckResult(true, env.getCoveredAt(), label, null, USER_MAX_RADIUS_MILES, exceedsLimit);
             }
         }
@@ -955,6 +1005,7 @@ public class ScrapeJobCoordinator {
 
     private static String normalizeCenter(String center) {
         if (center == null || center.isBlank()) return "Glasgow Central";
+        if (SearchFilterRequest.isWholeScotlandLabel(center)) return SearchFilterRequest.WHOLE_SCOTLAND_LABEL;
         String trimmed = center.trim();
         return trimmed.length() > 128 ? trimmed.substring(0, 128) : trimmed;
     }
