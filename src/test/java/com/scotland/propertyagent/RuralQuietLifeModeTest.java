@@ -7,6 +7,7 @@ import com.scotland.propertyagent.model.BuyerWorkflowState;
 import com.scotland.propertyagent.model.ExtractedPropertyMetadata;
 import com.scotland.propertyagent.model.RankedPropertyResponse;
 import com.scotland.propertyagent.model.SearchFilterRequest;
+import com.scotland.propertyagent.model.StationProfile;
 import com.scotland.propertyagent.repository.IndexedPropertyRepository;
 import com.scotland.propertyagent.security.CurrentUser;
 import com.scotland.propertyagent.service.ai.HeuristicMetadataExtractor;
@@ -874,5 +875,40 @@ class RuralQuietLifeModeTest {
         assertEquals(700_000, sweeps.get(0).maxPrice());
         assertEquals(1, sweeps.get(0).minBedrooms());
         assertEquals(2, sweeps.get(0).mergedScheduleCount());
+    }
+
+    @Test
+    void ruralFastPathAndExpandedMetadataCacheSupportLargeWholeScotlandIndexes() {
+        StationCommuteService stationService = new StationCommuteService(new OsmOverpassTransitClient(om), om);
+        StationProfile dunblane = stationService.resolveStation("Dunblane");
+
+        IndexedPropertyEntity entity = new IndexedPropertyEntity();
+        entity.setListingId("RM-FAST-1");
+        entity.setNearestStationName("Dunblane");
+        entity.setDistanceToStationMiles(4.2);
+        entity.setEstimatedDoorToCentralMins(75);
+        entity.setLatitude(56.190);
+        entity.setLongitude(-3.970);
+
+        double[] glasgowCoords = stationService.resolveCenterCoordinates("Glasgow Central");
+        StationCommuteService.TransitEvaluation fastEval = stationService.evaluateRuralFastPath(
+            entity, dunblane, "Glasgow Central", glasgowCoords
+        );
+        assertEquals("Glasgow Central", fastEval.targetDestination());
+        assertEquals("Train", fastEval.bestTransitMode());
+        assertEquals("Dunblane", fastEval.transitStopName());
+        assertEquals(4.2, fastEval.distanceToStationMiles(), 0.01);
+        assertEquals(75, fastEval.doorToTargetMins());
+        assertTrue(fastEval.distanceFromTargetMiles() > 20.0 && fastEval.distanceFromTargetMiles() < 35.0,
+            "Expected realistic distance from Glasgow Central, got " + fastEval.distanceFromTargetMiles());
+        assertTrue(fastEval.allOptions().isEmpty(), "Fast path should skip multi-modal option expansion");
+
+        PropertyMetadataCache cache = new PropertyMetadataCache();
+        ExtractedPropertyMetadata sample = new HeuristicMetadataExtractor().extract("3 bed cottage with 2 acres");
+        for (int i = 0; i < 4_000; i++) {
+            cache.put("RM-" + i, sample);
+        }
+        assertTrue(cache.size() >= 3_900, "Expanded metadata cache must retain >3,500 entries, got " + cache.size());
+        assertNotNull(cache.get("RM-0"), "Earliest entry should still be retained without eviction at 4,000 items");
     }
 }

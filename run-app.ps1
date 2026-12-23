@@ -129,7 +129,7 @@ if ($PublicTunnel) {
             exit 1
         }
         if ([string]::IsNullOrWhiteSpace($env:ADMIN_EMAILS)) {
-            Write-Host "[!] WARNING: cf.access.admin-emails is empty — all Google logins will get standard USER role." -ForegroundColor Yellow
+            Write-Host "[!] WARNING: cf.access.admin-emails is empty - all Google logins will get standard USER role." -ForegroundColor Yellow
         }
         Write-Host "[+] Cloudflare Zero Trust Access enabled (CF_ACCESS_TEAM_DOMAIN=$($env:CF_ACCESS_TEAM_DOMAIN))" -ForegroundColor Cyan
     } elseif ([string]::IsNullOrWhiteSpace($env:LOCAL_ADMIN_PASSWORD) -and [string]::IsNullOrWhiteSpace($env:PLATFORM_ADMIN_PASSCODE)) {

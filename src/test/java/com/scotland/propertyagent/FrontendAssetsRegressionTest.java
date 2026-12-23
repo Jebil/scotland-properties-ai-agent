@@ -347,5 +347,9 @@ class FrontendAssetsRegressionTest {
             && html.contains("logoutCloudflare()")
             && appJs.contains("/cdn-cgi/access/logout"),
             "index.html and app.js must wire Cloudflare Access logout");
+        assertFalse(html.contains("Center &amp; radius changes are locked"),
+            "Filters must stay unlocked while a background scrape is running");
+        assertTrue(html.contains(":disabled=\"!canSubmitScrape()\""),
+            "Scrape trigger button must remain guarded while a background scrape is running");
     }
 }

@@ -1,5 +1,7 @@
 package com.scotland.propertyagent.service.app;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.scotland.propertyagent.entity.IndexedPropertyEntity;
 import com.scotland.propertyagent.model.BuyerWorkflowState;
 import com.scotland.propertyagent.model.ExtractedPropertyMetadata;
@@ -17,6 +19,7 @@ import org.springframework.stereotype.Service;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -106,6 +109,10 @@ public class PropertyScoringEngine {
     private final PropertyEmbeddingService embeddingService;
     private final ScotlandSchoolAndAreaService schoolAndAreaService;
     private final ScottishOfferAndLbttService offerAndLbttService;
+    private final Cache<String, List<String>> parsedListCache = Caffeine.newBuilder()
+        .maximumSize(50_000)
+        .expireAfterAccess(Duration.ofHours(6))
+        .build();
 
     public PropertyScoringEngine(ObjectMapper objectMapper, PropertyEmbeddingService embeddingService) {
         this(
@@ -369,8 +376,8 @@ public class PropertyScoringEngine {
             ? generateRuralVerdict(entity.getPropertyType(), metadata, resolvedAcres, resolvedLandCat, resolvedSettingPrivacy, resolvedGated, transit, schoolAndArea, costBreakdown, overallScore, activeCriteriaCount, criteriaMatchedCount, criteriaCompromisedCount, missedMustHaveCount, isWholeScotland)
             : generateVerdict(entity.getPropertyType(), metadata, transit, secondSummary, schoolAndArea, costBreakdown, overallScore, activeCriteriaCount, criteriaMatchedCount, criteriaCompromisedCount, missedMustHaveCount);
 
-        List<String> allImageUrls = parseStringList(entity.getAllImagesJson(), entity.getThumbnailUrl());
-        List<String> allFloorplanUrls = parseStringList(entity.getAllFloorplansJson(), entity.getFloorplanUrl());
+        List<String> allImageUrls = parseStringListCached(entity.getListingId(), "img", entity.getAllImagesJson(), entity.getThumbnailUrl());
+        List<String> allFloorplanUrls = parseStringListCached(entity.getListingId(), "fp", entity.getAllFloorplansJson(), entity.getFloorplanUrl());
         int downloadedCount = entity.getDownloadedImageCount();
         String cardThumbnailUrl = (entity.getThumbnailUrl() != null && !entity.getThumbnailUrl().isBlank())
             ? entity.getThumbnailUrl()
@@ -1257,6 +1264,21 @@ public class PropertyScoringEngine {
             costBreakdown.lbttGbp(),
             extrasClause
         );
+    }
+
+    private List<String> parseStringListCached(String listingId, String kind, String json, String fallbackSingle) {
+        if (json == null || json.isBlank()) {
+            return (fallbackSingle != null && !fallbackSingle.isBlank()) ? List.of(fallbackSingle) : List.of();
+        }
+        String cacheKey = (listingId != null ? listingId : "") + ":" + kind + ":" + json.length() + ":" + json.hashCode();
+        List<String> cached = parsedListCache.getIfPresent(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+        List<String> parsed = parseStringList(json, fallbackSingle);
+        List<String> immutable = List.copyOf(parsed);
+        parsedListCache.put(cacheKey, immutable);
+        return immutable;
     }
 
     private List<String> parseStringList(String json, String fallbackSingle) {

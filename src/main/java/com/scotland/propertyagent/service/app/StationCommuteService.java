@@ -1228,6 +1228,54 @@ public class StationCommuteService {
         );
     }
 
+    /**
+     * O(1) fast path for RURAL_QUIET mode: avoids scanning all 194 stations, running Dijkstra rail
+     * routing, and evaluating Subway/Bus alternatives when transit is not used for scoring or filtering.
+     */
+    public TransitEvaluation evaluateRuralFastPath(
+            IndexedPropertyEntity entity,
+            StationProfile nearestRail,
+            String targetLocation,
+            double[] preResolvedTargetCoords) {
+        String targetLabel = (targetLocation == null || targetLocation.isBlank())
+            ? "Glasgow Central"
+            : targetLocation.trim();
+        double[] propCoords = resolveEffectivePropertyCoords(entity, nearestRail);
+        double[] targetCoords = (preResolvedTargetCoords != null && preResolvedTargetCoords.length >= 2
+                && isValidCoordinates(preResolvedTargetCoords[0], preResolvedTargetCoords[1]))
+            ? preResolvedTargetCoords
+            : resolveCenterCoordinates(targetLabel);
+        double distToTargetMiles = isValidCoordinates(propCoords[0], propCoords[1])
+            ? roundOneDecimal(haversineMiles(propCoords[0], propCoords[1], targetCoords[0], targetCoords[1]))
+            : 7.5;
+
+        StationProfile st = nearestRail != null ? nearestRail : resolveStation(entity.getNearestStationName());
+        double distToSt = entity.getDistanceToStationMiles() > 0 ? entity.getDistanceToStationMiles() : 1.0;
+        int typicalTrainMins = st.typicalTrainToGlasgowCentralMins();
+        int doorMins = entity.getEstimatedDoorToCentralMins() > 0
+            ? entity.getEstimatedDoorToCentralMins()
+            : (typicalTrainMins > 0 ? typicalTrainMins + 10 : 45);
+        int inVehMins = typicalTrainMins > 0 ? typicalTrainMins : Math.max(5, doorMins - 10);
+        int tph = st.trainsPerHourPeak();
+        String freqLabel = tph > 0 ? (tph + " trains/hr peak") : "Rural rail";
+
+        return new TransitEvaluation(
+            targetLabel,
+            distToTargetMiles,
+            "Train",
+            st.stationName(),
+            inVehMins,
+            doorMins,
+            tph,
+            freqLabel,
+            st.stationName() + " (" + roundOneDecimal(distToSt) + " mi)",
+            "",
+            List.of(),
+            st,
+            distToSt
+        );
+    }
+
     private double[] resolveEffectivePropertyCoords(IndexedPropertyEntity entity, StationProfile nearestRail) {
         double[] propCoords = resolvePropertyCoordinates(entity);
         if (isValidCoordinates(propCoords[0], propCoords[1])) {

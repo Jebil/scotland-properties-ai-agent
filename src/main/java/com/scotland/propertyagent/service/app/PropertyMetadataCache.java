@@ -18,7 +18,7 @@ import java.util.function.Function;
 public class PropertyMetadataCache {
 
     private final Cache<String, ExtractedPropertyMetadata> cache = Caffeine.newBuilder()
-        .maximumSize(3_000)
+        .maximumSize(25_000)
         .expireAfterAccess(Duration.ofHours(6))
         .build();
 

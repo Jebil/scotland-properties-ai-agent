@@ -479,7 +479,6 @@ window.propertyAgentApp = function propertyAgentApp() {
         },
 
         onCenterLocationCommit() {
-            if (this.isMyJobRunning()) return;
             const raw = (this.filters && this.filters.centerLocation ? String(this.filters.centerLocation) : '').trim();
             if (this.isRuralMode() && (!raw || State.isWholeScotlandText(raw))) {
                 this.filters.centerLocation = '';
@@ -774,7 +773,7 @@ window.propertyAgentApp = function propertyAgentApp() {
             this.pageSize = State.loadPersistedPageSize();
             this.chatMessages = State.loadPersistedChatMessages();
             this.chatShowDetails = State.loadPersistedChatShowDetails();
-            await this.loadScrapeStatus(true);
+            await this.loadScrapeStatus(false);
             this.initSse();
             await this.loadPreferences();
             await Promise.all([
@@ -985,7 +984,7 @@ window.propertyAgentApp = function propertyAgentApp() {
         },
 
         async applySavedStation(station) {
-            if (!station || (this.scrapeJob && this.scrapeJob.running)) return;
+            if (!station) return;
             this.filters.centerLocation = station.stationName;
             if (Array.isArray(station.transportModes) && station.transportModes.length > 0) {
                 this.filters.transportModes = [...station.transportModes];
@@ -1637,7 +1636,6 @@ window.propertyAgentApp = function propertyAgentApp() {
 
                         if ((data.newlyIndexedCount || 0) > prevNewly || data.totalIndexedCount !== prevTotal) {
                             this.scheduleLoadSuggestions(1500);
-                            this.triggerRanker(150);
                         }
                         await this.loadScrapeJobs();
                         if (wasRunning && !data.running) {
@@ -1712,7 +1710,6 @@ window.propertyAgentApp = function propertyAgentApp() {
 
                     if ((data.newlyIndexedCount || 0) > prevNewly || data.totalIndexedCount !== prevTotal) {
                         await this.loadSuggestions();
-                        await this.runRanker();
                     }
                     if (this.showLogs) {
                         await this.loadLogs();
@@ -2261,7 +2258,7 @@ window.propertyAgentApp = function propertyAgentApp() {
 
         relaxSidebarFilters() {
             this.filters.bypassHardFilters = false;
-            if ((!this.scrapeJob || !this.scrapeJob.running) && !this.isWholeScotland()) {
+            if (!this.isWholeScotland()) {
                 this.filters.radiusMiles = 25.0;
             }
             if (this.isRuralMode()) {
@@ -3030,10 +3027,6 @@ window.propertyAgentApp = function propertyAgentApp() {
         },
 
         resetAllFilters() {
-            if (this.scrapeJob && this.scrapeJob.running) {
-                this.showToast('Cannot reset scope while background scrape is running.');
-                return;
-            }
             this.filters = State.createInitialFilters();
             this.offersOverSelectValue = 'AUTO';
             this.showSecondCommuter = false;
@@ -3969,7 +3962,7 @@ window.propertyAgentApp = function propertyAgentApp() {
             try {
                 const res = await Api.triggerDailyScheduleNow();
                 this.adminActionStatus = (res && (res.statusMessage || res.message)) || 'Daily consolidated scrape triggered.';
-                await this.loadScrapeStatus(true);
+                await this.loadScrapeStatus(false);
             } catch (e) {
                 this.adminActionStatus = 'Daily schedule error: ' + ((e && e.message) ? e.message : 'failed');
             } finally {

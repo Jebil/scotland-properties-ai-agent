@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration scan="false">
+    <include resource="com/appplatform/logging/logback-platform-base.xml"/>
+
+    <appender name="STARTUP_CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>${CONSOLE_LOG_PATTERN}</pattern>
+            <charset>UTF-8</charset>
+        </encoder>
+    </appender>
+
+    <springProfile name="!test">
+        <logger name="com.scotland.propertyagent.PropertyAgentApplication" level="INFO" additivity="false">
+            <appender-ref ref="STARTUP_CONSOLE"/>
+            <appender-ref ref="ASYNC_FILE"/>
+        </logger>
+    </springProfile>
+</configuration>

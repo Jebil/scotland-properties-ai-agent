@@ -310,7 +310,6 @@
         async applyChatAction(action) {
             if (!action || !action.type) return;
             if (action.type === 'apply_filters') {
-                const jobRunning = !!(this.scrapeJob && this.scrapeJob.running);
                 const allowed = ['maxPrice', 'minBedrooms', 'radiusMiles', 'centerLocation', 'maxDoorToCentralCommuteMins',
                     'minServicesPerHour', 'requireFreeStationParking', 'requireStepFreeCategoryA', 'propertyTypes', 'transportModes',
                     'secondCenterLocation', 'maxSecondCommuteMins', 'firstTimeBuyer', 'additionalDwelling', 'depositPct',
@@ -319,9 +318,6 @@
                 const prevSearchMode = this.filters.searchMode || 'COMMUTER';
                 for (const key of allowed) {
                     if (action.filters && action.filters[key] !== undefined) {
-                        if (jobRunning && (key === 'centerLocation' || key === 'radiusMiles')) {
-                            continue;
-                        }
                         this.filters[key] = action.filters[key];
                     }
                 }

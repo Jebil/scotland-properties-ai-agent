@@ -109,6 +109,7 @@ public class PropertyAgentController {
     private final ObjectMapper objectMapper;
     private final JdbcTemplate jdbcTemplate;
     private final JdbcClient jdbcClient;
+    private final HeuristicMetadataExtractor sharedHeuristicExtractor = new HeuristicMetadataExtractor();
 
     private static final int MAX_SSE_EMITTERS = 64;
 
@@ -1456,6 +1457,7 @@ public class PropertyAgentController {
             List<IndexedPropertyEntity> candidates,
             Map<String, BuyerWorkflowState> workflowMap,
             long totalInDb) {
+        long rankStartNanos = System.nanoTime();
         List<String> allowedTypesLower = (request.propertyTypes() == null || request.propertyTypes().isEmpty())
             ? List.of()
             : request.propertyTypes().stream().map(t -> t.toLowerCase(Locale.ROOT)).toList();
@@ -1516,7 +1518,7 @@ public class PropertyAgentController {
                 .thenComparing(Comparator.comparingInt(RankedPropertyResponse::servicesPerHourPeak).reversed())
                 .thenComparingInt(RankedPropertyResponse::priceGbp);
 
-        List<RankedPropertyResponse> ranked = candidates.stream()
+        List<IndexedPropertyEntity> filteredCandidates = candidates.stream()
             .filter(p -> {
                 BuyerWorkflowState wf = workflowMap.getOrDefault(p.getListingId(), BuyerWorkflowState.empty());
                 return switch (workflowTab) {
@@ -1532,6 +1534,11 @@ public class PropertyAgentController {
             .filter(p -> showAllInDb || request.minBedrooms() <= 0 || p.getBedrooms() >= request.minBedrooms())
             .filter(p -> showAllInDb || isRuralMode || !request.requireFreeStationParking() || p.isStationFreeParking() || stationService.hasNearbyFreeParkingStation(p, 3.0))
             .filter(p -> showAllInDb || isRuralMode || !request.requireStepFreeCategoryA() || "A".equalsIgnoreCase(p.getStationAccessibilityCategory()) || stationService.hasNearbyCategoryAStation(p, 3.0))
+            .toList();
+
+        List<RankedPropertyResponse> ranked = (filteredCandidates.size() >= 64
+                ? filteredCandidates.parallelStream()
+                : filteredCandidates.stream())
             .map(entity -> {
                 BuyerWorkflowState wf = workflowMap.getOrDefault(entity.getListingId(), BuyerWorkflowState.empty());
                 return evaluateCandidate(
@@ -1569,7 +1576,8 @@ public class PropertyAgentController {
             .map(r -> r.address() + " (" + r.overallScore() + "/100 via " + r.bestTransitMode() + " " + r.doorToTargetMins() + "m)")
             .collect(Collectors.joining(", "));
 
-        log.info("Re-rank executed: tab={}, target='{}'{}, modes={}, minFreq={}/hr, {} active criteria {}{} -> {}/{} DB properties displayed. Top 3: [{}]",
+        long elapsedMs = (System.nanoTime() - rankStartNanos) / 1_000_000L;
+        log.info("Re-rank executed: tab={}, target='{}'{}, modes={}, minFreq={}/hr, {} active criteria {}{} -> {}/{} DB properties displayed ({} ms). Top 3: [{}]",
             workflowTab,
             effectiveCenter,
             hasSecondCommuter ? " + PartnerB='" + request.secondCenterLocation() + "'" : "",
@@ -1580,6 +1588,7 @@ public class PropertyAgentController {
             showAllInDb ? " (Bypassing hard cutoffs)" : "",
             ranked.size(),
             totalInDb,
+            elapsedMs,
             topSummary);
 
         return ranked;
@@ -1647,67 +1656,78 @@ public class PropertyAgentController {
             List<String> effectiveSecondModes,
             double[] prePrimaryTargetCoords,
             double[] preSecondTargetCoords) {
+        boolean isRuralMode = "RURAL_QUIET".equalsIgnoreCase(request.searchMode());
         ExtractedPropertyMetadata strictMeta = metadataCache.computeIfAbsent(entity.getListingId(), id -> {
-            ExtractedPropertyMetadata heuristic = ollamaAgent.heuristicExtract(entity.getRawDescription());
-            try {
-                if (entity.getMetadataJson() != null && !entity.getMetadataJson().isBlank()) {
-                    ExtractedPropertyMetadata stored = objectMapper.readValue(entity.getMetadataJson(), ExtractedPropertyMetadata.class);
+            ExtractedPropertyMetadata stored = null;
+            if (entity.getMetadataJson() != null && !entity.getMetadataJson().isBlank()) {
+                try {
+                    stored = objectMapper.readValue(entity.getMetadataJson(), ExtractedPropertyMetadata.class);
                     boolean isLlmVerified = "VISION_LLM".equalsIgnoreCase(entity.getMetadataSource())
                         || "TEXT_LLM".equalsIgnoreCase(entity.getMetadataSource())
                         || (entity.getMetadataSource() == null && stored.extractedHighlights() != null
                             && stored.extractedHighlights().stream().anyMatch(h -> h.startsWith("Verified by Ollama")));
                     if (isLlmVerified) {
+                        if (stored.landSizeCategory() == null || stored.settingPrivacy() == null) {
+                            return sharedHeuristicExtractor.enrichLegacyRuralFields(
+                                stored, entity.getRawDescription(), entity.getTitle(), entity.getPropertyType()
+                            );
+                        }
                         return stored;
-                    } else if (stored.extractedHighlights() != null && !stored.extractedHighlights().isEmpty()) {
-                        Set<String> mergedHighlights = new LinkedHashSet<>(heuristic.extractedHighlights());
-                        mergedHighlights.addAll(stored.extractedHighlights());
-                        return new ExtractedPropertyMetadata(
-                            heuristic.hasDownstairsWc(),
-                            heuristic.hasMasterEnsuite(),
-                            heuristic.totalBathrooms(),
-                            heuristic.livingRoomLocation(),
-                            heuristic.directGardenAccessFromLiving(),
-                            heuristic.gardenSightlineFromSofa(),
-                            heuristic.kitchenLayout(),
-                            heuristic.kitchenExtensionPotentialToRear(),
-                            heuristic.hasUtilityRoom(),
-                            heuristic.hasDedicatedStudyOrOffice(),
-                            heuristic.garageType(),
-                            heuristic.gardenEnclosedForKids(),
-                            heuristic.gardenOrientation(),
-                            heuristic.drivewayCarCapacity(),
-                            heuristic.interiorCondition(),
-                            heuristic.epcRating(),
-                            heuristic.heatingType(),
-                            new ArrayList<>(mergedHighlights),
-                            heuristic.estimatedPlotAcres(),
-                            heuristic.landSizeCategory(),
-                            heuristic.settingPrivacy(),
-                            heuristic.hasOutbuildingsOrLandUse(),
-                            heuristic.isGatedProperty(),
-                            heuristic.hasWoodStoveOrAga(),
-                            heuristic.ruralUtilitiesNote()
-                        );
                     }
+                } catch (Exception ex) {
+                    log.debug("Could not parse metadata_json for {}: {}", entity.getListingId(), ex.getMessage());
                 }
-            } catch (Exception ex) {
-                log.debug("Could not parse metadata_json for {}: {}", entity.getListingId(), ex.getMessage());
             }
-            return heuristic;
+            ExtractedPropertyMetadata heuristic = ollamaAgent.heuristicExtract(entity.getRawDescription());
+            ExtractedPropertyMetadata resolved = heuristic;
+            if (stored != null && stored.extractedHighlights() != null && !stored.extractedHighlights().isEmpty()) {
+                Set<String> mergedHighlights = new LinkedHashSet<>(heuristic.extractedHighlights());
+                mergedHighlights.addAll(stored.extractedHighlights());
+                resolved = new ExtractedPropertyMetadata(
+                    heuristic.hasDownstairsWc(),
+                    heuristic.hasMasterEnsuite(),
+                    heuristic.totalBathrooms(),
+                    heuristic.livingRoomLocation(),
+                    heuristic.directGardenAccessFromLiving(),
+                    heuristic.gardenSightlineFromSofa(),
+                    heuristic.kitchenLayout(),
+                    heuristic.kitchenExtensionPotentialToRear(),
+                    heuristic.hasUtilityRoom(),
+                    heuristic.hasDedicatedStudyOrOffice(),
+                    heuristic.garageType(),
+                    heuristic.gardenEnclosedForKids(),
+                    heuristic.gardenOrientation(),
+                    heuristic.drivewayCarCapacity(),
+                    heuristic.interiorCondition(),
+                    heuristic.epcRating(),
+                    heuristic.heatingType(),
+                    new ArrayList<>(mergedHighlights),
+                    heuristic.estimatedPlotAcres(),
+                    heuristic.landSizeCategory(),
+                    heuristic.settingPrivacy(),
+                    heuristic.hasOutbuildingsOrLandUse(),
+                    heuristic.isGatedProperty(),
+                    heuristic.hasWoodStoveOrAga(),
+                    heuristic.ruralUtilitiesNote()
+                );
+            }
+            if (resolved != null && (resolved.landSizeCategory() == null || resolved.settingPrivacy() == null)) {
+                resolved = sharedHeuristicExtractor.enrichLegacyRuralFields(
+                    resolved, entity.getRawDescription(), entity.getTitle(), entity.getPropertyType()
+                );
+            }
+            return resolved;
         });
-        if (strictMeta != null && (strictMeta.landSizeCategory() == null || strictMeta.settingPrivacy() == null)) {
-            strictMeta = new HeuristicMetadataExtractor().enrichLegacyRuralFields(
-                strictMeta, entity.getRawDescription(), entity.getTitle(), entity.getPropertyType()
-            );
-        }
 
         StationProfile defaultStation = stationService.resolveStation(entity.getNearestStationName());
         String effectiveTarget = request.isWholeScotland()
             ? SearchFilterRequest.WHOLE_SCOTLAND_LABEL
             : request.centerLocation();
-        StationCommuteService.TransitEvaluation transit = stationService.evaluateBestPublicTransport(
-            entity, defaultStation, effectiveTarget, request.transportModes(), prePrimaryTargetCoords
-        );
+        StationCommuteService.TransitEvaluation transit = isRuralMode
+            ? stationService.evaluateRuralFastPath(entity, defaultStation, effectiveTarget, prePrimaryTargetCoords)
+            : stationService.evaluateBestPublicTransport(
+                entity, defaultStation, effectiveTarget, request.transportModes(), prePrimaryTargetCoords
+            );
         StationCommuteService.TransitEvaluation secondTransit = hasSecondCommuter
             ? stationService.evaluateBestPublicTransport(
                 entity, defaultStation, request.secondCenterLocation(), effectiveSecondModes, preSecondTargetCoords)
