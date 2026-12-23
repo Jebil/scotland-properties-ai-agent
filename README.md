@@ -1,6 +1,6 @@
 # Scotland Properties — AI Commuter & Quiet Life Property Agent
 
-A local **Spring Boot 4.1.2 (Java 25) + Docker `llama.cpp` (`gemma-4-E2B-it` & `nomic-embed-text-v1.5`)** web application that scrapes Rightmove and OnTheMarket listings across **all of Scotland** (16 postcode areas), extracts rich architectural and floorplan metadata **once per property** using a local Multimodal Vision/Text LLM, indexes 768-dim vector embeddings in **PostgreSQL 17 + pgvector 0.8.7**, enriches listings with deterministic multi-modal commute routing (**194 Scotland-wide ScotRail stations**, **198 official NTROD timetable nodes / 4,747 direct links**, **15 SPT Glasgow Subway stations**, and **NaPTAN bus stops**), models **Scottish Home Report valuations & Revenue Scotland LBTT/ADS upfront cash**, and provides an interactive web UI with a tool-augmented **AI Chat Assistant** and **Consolidated Daily Scraper**.
+A local **Spring Boot 4.2.1 (Java 25) + Docker `llama.cpp` (`gemma-4-E2B-it` & `nomic-embed-text-v1.5`)** web application that scrapes Rightmove and OnTheMarket listings across **all of Scotland** (16 postcode areas), extracts rich architectural and floorplan metadata **once per property** using a local Multimodal Vision/Text LLM, indexes 768-dim vector embeddings in **PostgreSQL 17 + pgvector 0.8.7**, enriches listings with deterministic multi-modal commute routing (**194 Scotland-wide ScotRail stations**, **198 official NTROD timetable nodes / 4,747 direct links**, **15 SPT Glasgow Subway stations**, and **NaPTAN bus stops**), models **Scottish Home Report valuations & Revenue Scotland LBTT/ADS upfront cash**, and provides an interactive web UI with a tool-augmented **AI Chat Assistant** and **Consolidated Daily Scraper**.
 
 For detailed component, ingestion, ranking, chat tool-calling, auth, and database diagrams, see **[ARCHITECTURE.md](ARCHITECTURE.md)**.
 
@@ -12,7 +12,7 @@ For detailed component, ingestion, ranking, chat tool-calling, auth, and databas
 flowchart LR
     UI["Web UI / PWA (Alpine.js + Tailwind + SSE)"]
     SEC["Security & Auth (Local Passcode / Optional Cloudflare Zero Trust)"]
-    API["Spring Boot 4.1.2 API (Java 25, Virtual Threads)"]
+    API["Spring Boot 4.2.1 API (Java 25, Virtual Threads)"]
     SCRAPE["Two-Phase Scraper (Rightmove + OTM -> scrape_queue)"]
     RANK["Parallel Ranking & Scottish Domain Engine"]
     AI_CHAT["platform-llama-chat (:8081, NVIDIA GPU CUDA)"]
@@ -59,7 +59,7 @@ flowchart LR
 
 ## Prerequisites
 
-1. **Java 25**, **Maven 3.9+**, **Docker Desktop** (for PostgreSQL 17 + pgvector, `llama.cpp` containers, and optional Cloudflare Tunnel), and the shared platform parent (`com.appplatform:platform-app-parent:1.1.1` / `C:\Dev\app-platform\infra\launcher-common.ps1` for launcher scripts).
+1. **Java 25**, **Maven 3.9+**, **Docker Desktop** (for PostgreSQL 17 + pgvector, `llama.cpp` containers, and optional Cloudflare Tunnel), and the shared platform parent (`com.appplatform:platform-app-parent:1.2.0` / `C:\Dev\app-platform\infra\launcher-common.ps1` for launcher scripts).
 2. Local `llama.cpp` Docker containers (started automatically by `run-app.ps1`, or manually with `.\start-llama-servers.ps1 -SkipDownload`; Docker is auto-selected when Windows Smart App Control is active, with `-Runtime Native` fallback):
    - **`platform-llama-chat`** (`http://127.0.0.1:8081`) — **NVIDIA GPU (CUDA)** (`--gpus all`, `-ngl 99`, `gemma-4-E2B-it-Q4_K_M.gguf` + `mmproj-F16.gguf`, 8192 ctx, `--flash-attn on`, `q8_0` KV cache, Vision preprocessing at `1280px` floorplan / `768px` photo / batch `4`).
    - **`platform-llama-embed`** (`http://127.0.0.1:8082`) — **CPU-only** (`-ngl 0`, `nomic-embed-text-v1.5.Q8_0.gguf`, 768-dim mean pooling) so 100% of GPU VRAM stays free for Vision/Chat.

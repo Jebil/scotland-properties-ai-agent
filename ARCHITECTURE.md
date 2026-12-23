@@ -33,7 +33,7 @@ flowchart TB
         LSA --> CTX
     end
 
-    subgraph App["Spring Boot 4.1.2 Backend (Java 25, Virtual Threads)"]
+    subgraph App["Spring Boot 4.2.1 Backend (Java 25, Virtual Threads)"]
         subgraph Controllers["REST & SSE Controllers"]
             PAC["PropertyAgentController"]
             CC["ChatController"]
@@ -347,7 +347,7 @@ flowchart LR
 - **Docker vs. Native `llama.cpp`:** `start-llama-servers.ps1` auto-selects Docker when Windows Smart App Control is enforcing (supports `-Runtime Native` fallback for Windows CUDA 12.4 binaries).
 - **Swappable AI Providers:** Chat and embedding providers can be switched via `AI_CHAT_PROVIDER` / `AI_EMBEDDING_PROVIDER` (`llamacpp`, `openai`, `gemini`, `bedrock`, `ollama`).
 - **Vision Preprocessing:** Floorplans capped at `1280px`, photos at `768px`, `4` images per batch.
-- **Shared Platform Modules:** Built on `com.appplatform:platform-app-parent:1.1.1` (`platform-postgres-starter`, `platform-scraping-starter`, `platform-uk-finance-lib`, `platform-logging-starter`, `platform-ai-starter`).
+- **Shared Platform Modules:** Built on `com.appplatform:platform-app-parent:1.2.0` (`platform-postgres-starter`, `platform-scraping-starter`, `platform-uk-finance-lib`, `platform-logging-starter`, `platform-ai-starter`).
 - **Daily Scrape Schedule:** Default cron `0 0 4 * * *` (4:00 AM daily) consolidating per-user schedules; startup auto-resumes unfinished `scrape_queue` rows (`scrape.auto-resume-queue: true`).
 
 ---
