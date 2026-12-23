@@ -1,233 +1,156 @@
-# Cloudflare Tunnel & Zero Trust Access Setup Guide
+# Cloudflare Tunnel & Zero Trust Setup Guide
 
-Step-by-step production configuration guide for exposing **Scotland Properties** safely over the internet using **Cloudflare Tunnel** (`cloudflared`) and **Cloudflare Zero Trust Access** (Free tier for up to 50 users), aligned with the origin-side security controls implemented across [application.yml](src/main/resources/application.yml), [LocalRequestGuardFilter.java](src/main/java/com/scotland/propertyagent/config/LocalRequestGuardFilter.java), [CloudflareAccessAuthFilter.java](src/main/java/com/scotland/propertyagent/config/CloudflareAccessAuthFilter.java), and [WebMvcConfig.java](src/main/java/com/scotland/propertyagent/config/WebMvcConfig.java).
-
----
-
-## Prerequisites
-
-- A domain added to your Cloudflare account with DNS managed by Cloudflare (for example, `jebilkuruvila.stream` or `yourdomain.com`).
-- **Cloudflare Zero Trust Free plan** activated at `https://one.dash.cloudflare.com/` (`\$0/month` for up to 50 Access users; Cloudflare may require a payment method on file for anti-abuse verification).
-- A chosen public hostname, e.g., `homes.jebilkuruvila.stream` (or `homes.yourdomain.com`).
+How **Scotland Properties** is exposed via **Cloudflare Tunnel** (`cloudflared`) today, plus step-by-step instructions for optionally enabling **Cloudflare Zero Trust Access** (Email One-Time PIN or Google OAuth 2.0) when you want per-user remote login.
 
 ---
 
-## Step 1 — Create the Cloudflare Tunnel & Install `cloudflared`
+## 1. Current Active Setup (How Cloudflare Works Today)
 
-1. Open **Cloudflare Zero Trust Dashboard** (`one.dash.cloudflare.com`) → **Networks** → **Tunnels** → **Create a tunnel**.
-2. Choose **Cloudflared** → name the tunnel (e.g. `scotland-homes-aws` or `scotland-homes-pc`) → click **Save tunnel**.
-3. On **Install and run a connector**, pick the OS where the Spring Boot app runs:
+Right now, remote access uses a **Cloudflare Tunnel + Local Session Passcode auth** (`cf.access.enabled=false`). Cloudflare Zero Trust JWT enforcement is built into the backend and ready to switch on later, but disabled by default.
 
-### Option A — Ubuntu / AWS EC2 (Recommended for Option 3 Hybrid)
-Running `cloudflared` on EC2 creates an outbound-only tunnel so your AWS Security Group needs **zero open inbound ports** (`:22`, `:80`, `:443` can all stay closed):
-```bash
-# Add Cloudflare's apt repository (Ubuntu 24.04 Noble / 22.04 Jammy)
-sudo mkdir -p --mode=0755 /usr/share/keyrings
-curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg | sudo tee /usr/share/keyrings/cloudflare-main.gpg >/dev/null
-echo "deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflared.list
+```mermaid
+flowchart LR
+    USER["Browser / Mobile"]
+    EDGE["Cloudflare Edge (homes.jebilkuruvila.stream or *.trycloudflare.com)"]
+    TUN["cloudflared Runner (start-cloudflare-tunnel.ps1 -> app-platform infra)"]
+    GUARD["LocalRequestGuardFilter (ALLOWED_HOSTS + Origin check)"]
+    AUTH["LocalSessionAuthService (PA_LOCAL_SESSION, cf.access.enabled=false)"]
+    APP["Spring Boot App (:8080)"]
 
-sudo apt-get update && sudo apt-get install -y cloudflared
-sudo cloudflared service install <YOUR_TUNNEL_TOKEN>
+    USER -->|"HTTPS"| EDGE -->|"Outbound Tunnel"| TUN -->|"HTTP :8080"| GUARD --> AUTH --> APP
 ```
-Verify on the Cloudflare dashboard that the connector status changes to **HEALTHY**.
 
-### Option B — Windows (Local PC Hosting)
-- Open an **Administrator PowerShell** and install `cloudflared`:
-  ```powershell
-  winget install --id Cloudflare.cloudflared
-  ```
-- Run the exact service installation command displayed in the Cloudflare dashboard (it embeds your unique tunnel token):
-  ```powershell
-  cloudflared.exe service install <YOUR_TUNNEL_TOKEN>
-  ```
-- Verify on the Cloudflare dashboard that the connector status changes to **HEALTHY**. Running as a Windows service starts the tunnel automatically across reboots.
+### Launch Flow
+Double-click **`run-app-tunnel.cmd`** (or run `.\run-app.ps1 -PublicTunnel`). The launcher reads gitignored configuration in precedence order:
+1. **Shared platform config:** `C:\Dev\app-platform\infra\cloudflare-tunnel.local.properties` (`tunnel.token`, optional shared `cf.access.team-domain` / `cf.access.admin-emails`)
+2. **App-local config:** `cloudflare-tunnel.local.properties` (copy from [cloudflare-tunnel.local.properties.example](cloudflare-tunnel.local.properties.example): `public.hostname`, `public.url`, `local.admin.password`, `cf.access.*`)
+3. **Environment variables:** `ALLOWED_HOSTS`, `LOCAL_ADMIN_PASSWORD`, `CF_ACCESS_*` (always take precedence over properties files)
+
+### Key Current Behaviours
+- **Named Tunnel vs. Quick Tunnel fallback:**
+  - If `tunnel.token` is set (in either properties file), `run-app.ps1` appends `public.hostname` (e.g. `homes.jebilkuruvila.stream`) to `ALLOWED_HOSTS`.
+  - If `tunnel.token` is blank, `start-cloudflare-tunnel.ps1` falls back to a temporary free **Quick Tunnel** and `run-app.ps1` appends `*.trycloudflare.com` to `ALLOWED_HOSTS`.
+- **Shared tunnel runner:** [start-cloudflare-tunnel.ps1](start-cloudflare-tunnel.ps1) is a thin wrapper delegating to `C:\Dev\app-platform\infra\start-cloudflare-tunnel.ps1` with `-PropsFile cloudflare-tunnel.local.properties`.
+- **Authentication:** `cf.access.enabled=false` — users sign in with the local passcode (`local.admin.password` overrides the default `2026`; the launcher prints a warning if the default `2026` is still used on a public tunnel).
+- **Critical Host header rule:** In Cloudflare Tunnel Public Hostname **HTTP Settings**, always leave **HTTP Host Header** **blank**. [LocalRequestGuardFilter.java](src/main/java/com/scotland/propertyagent/config/LocalRequestGuardFilter.java) checks that browser `Origin` matches `Host`; rewriting `Host` to `localhost` causes `POST`/`PUT`/`DELETE` requests to fail with `403 Cross-origin request rejected`.
+- **Keep private services loopback-only:** PostgreSQL (`5432`) and `llama.cpp` (`8081` GPU chat/vision, `8082` CPU embeddings) must remain bound to `127.0.0.1` and never be exposed as Cloudflare public hostnames.
+
+### Tunnel Operations
+```powershell
+.\start-cloudflare-tunnel.ps1 -Status    # Check tunnel status
+.\start-cloudflare-tunnel.ps1 -UrlOnly   # Print active public HTTPS URL
+.\start-cloudflare-tunnel.ps1 -Stop      # Stop running tunnel
+```
 
 ---
 
-## Step 2 — Add the Public Hostname Route
+## 2. Creating or Updating a Named Tunnel in Cloudflare
 
-1. In your tunnel's **Public Hostname** tab → **Add a public hostname**:
-   - **Subdomain:** `homes`
-   - **Domain:** `yourdomain.com`
+1. Open **Cloudflare Zero Trust Dashboard** (`https://one.dash.cloudflare.com/`) → **Networks** → **Tunnels** → **Create a tunnel**.
+2. Choose **Cloudflared**, name it (e.g. `scotland-homes-pc`), and click **Save tunnel**.
+3. Copy the tunnel token and store it in your **gitignored** `cloudflare-tunnel.local.properties` (or the shared `C:\Dev\app-platform\infra\cloudflare-tunnel.local.properties`):
+   ```properties
+   tunnel.token=<your-tunnel-token>
+   public.hostname=homes.yourdomain.com
+   public.url=https://homes.yourdomain.com
+   local.admin.password=<strong-passcode>
+   ```
+   *(Never commit `cloudflare-tunnel.local.properties` or tokens to git.)*
+4. Under the tunnel's **Public Hostname** tab → **Add a public hostname**:
+   - **Subdomain:** `homes` (and select your domain)
    - **Path:** *(leave blank)*
    - **Service Type:** `HTTP`
    - **URL:** `127.0.0.1:8080`
-2. Expand **Additional application settings** → **HTTP Settings**:
-   - **HTTP Host Header:** **LEAVE BLANK** *(critical)*.
-     > [LocalRequestGuardFilter.java](src/main/java/com/scotland/propertyagent/config/LocalRequestGuardFilter.java) verifies that browser `Origin` matches `Host` (`homes.yourdomain.com`) to prevent CSRF and DNS rebinding. Rewriting `Host` to `localhost` in `cloudflared` causes `POST`/`PUT`/`DELETE` requests from `https://homes.yourdomain.com` to fail with `403 Cross-origin request rejected`.
-   - Keep timeout defaults as-is (the Spring Boot SSE endpoints emit 30-second keepalive comments and set `Cache-Control: no-cache, no-transform` + `X-Accel-Buffering: no`).
-3. Click **Save hostname** (Cloudflare automatically creates the proxied CNAME DNS record).
+   - **Additional application settings → HTTP Settings → HTTP Host Header:** **leave blank**
+5. Save the hostname (Cloudflare automatically creates the proxied CNAME record).
+
+*(Alternatively, for an always-on host, install `cloudflared` as a service via `cloudflared.exe service install <TOKEN>` on Windows or `sudo cloudflared service install <TOKEN>` on Ubuntu/Linux.)*
 
 ---
 
-## Step 3 — Protect the App with Cloudflare Zero Trust Access & Google Auth
+## 3. Optional Upgrade — Enabling Cloudflare Zero Trust Access
 
-First locate your **Team Domain** in **Zero Trust** (`one.dash.cloudflare.com`) → **Settings** → **Custom Pages** (or **Settings** → **General**), e.g., `myteam.cloudflareaccess.com`.
+Switch from shared passcode login to per-user Cloudflare Zero Trust authentication (Free tier: up to 50 users). First note your **Team Domain** in **Zero Trust** → **Settings** → **Custom Pages** (e.g. `myteam.cloudflareaccess.com`).
 
-### Step 3A — Create a Google OAuth 2.0 Client in Google Cloud Console
+### Choose a Login Method
 
-1. Open [Google Cloud Console](https://console.cloud.google.com/) and select or create a project (e.g. `Scotland Properties Auth`).
-2. Go to **Google Auth Platform / APIs & Services → OAuth consent screen**:
-   - Choose **External** (works with personal `@gmail.com` accounts).
-   - Enter an **App name** (e.g. `Scotland Properties`), **User support email**, and **Developer contact email**.
-   - Under **Authorized domains**, add `cloudflareaccess.com`.
-   - Under **Audience / Test users**, add every Gmail address that should sign in (or click **Publish app** when ready so you don't have to manage a test-user list in Google).
-3. Go to **APIs & Services → Credentials → Create Credentials → OAuth client ID**:
-   - **Application type:** `Web application`
-   - **Name:** `Cloudflare Zero Trust Access`
+#### Option A — Email One-Time PIN (Cloudflare Alone, Simplest)
+No external OAuth provider needed:
+1. Go to **Zero Trust** → **Settings** → **Authentication** → **Login methods**.
+2. Enable **One-time PIN**.
+3. Invited users enter their email at login and receive a short-lived sign-in code from Cloudflare.
+
+#### Option B — Google OAuth 2.0
+1. Open [Google Cloud Console](https://console.cloud.google.com/) → **APIs & Services → OAuth consent screen**:
+   - Choose **External** (works with personal `@gmail.com`), add **Authorized domain** `cloudflareaccess.com`, and add allowed emails under **Test users** (or publish the app).
+2. Go to **Credentials → Create Credentials → OAuth client ID** (`Web application`):
    - **Authorized JavaScript origins:** `https://<your-team>.cloudflareaccess.com`
    - **Authorized redirect URIs:** `https://<your-team>.cloudflareaccess.com/cdn-cgi/access/callback`
-   - Click **Create** and copy the **Client ID** and **Client Secret**.
+   - *(Use your Cloudflare team domain — **not** `homes.yourdomain.com`.)*
+3. In **Zero Trust** → **Settings** → **Authentication** → **Login methods** → **Add new** → **Google**, paste the **Client ID** and **Client Secret**, save, and click **Test**.
 
-> [!IMPORTANT]
-> Both the JavaScript origin and redirect URI use your **Cloudflare team domain** (`https://<your-team>.cloudflareaccess.com`), **not** `homes.jebilkuruvila.stream`.
+### Create the Self-Hosted Access Application
+1. Go to **Access** → **Applications** → **Add an application** → **Self-hosted**.
+2. Set **Application domain** to `homes` + your domain, leaving **Path** empty (so `/`, `/api/**`, and `/property-media/**` are all protected).
+3. Select your identity provider(s) (**One-time PIN** and/or **Google**).
+4. Add an **Allow** policy restricting access to explicit email addresses (do **not** add "Everyone").
+5. Keep **HTTP Only** enabled, **SameSite Cookie Attribute** = `Lax` (required for `fetch` and SSE streams), and leave **Enable Binding Cookie** off for mobile Wi-Fi/cellular switching.
+6. After saving, re-open the application → **Overview** and copy the **64-character Application Audience (`AUD`) Tag**.
 
-### Step 3B — Connect Google Login & Create the Access App in Cloudflare Zero Trust
-
-1. Add Google as a login method:
-   - Go to **Zero Trust** → **Settings** → **Authentication** → **Login methods** → **Add new** → **Google**.
-   - Paste your Google **Client ID** and **Client Secret**, then click **Save**.
-   - Click **Test** next to **Google** to verify Google returns your email claim cleanly.
-   - *(Optional)* Keep **One-time PIN** enabled as a backup for non-Google emails.
-2. Create the Access Application:
-   - Go to **Access** → **Applications** → **Add an application** → **Self-hosted**.
-   - **Application name:** `Scotland Properties`
-   - **Session Duration:** `24 hours` (or `7 days`)
-   - **Application domain:** `homes` + `jebilkuruvila.stream` (or `yourdomain.com`) — *(leave Path empty so `/`, `/api/**`, and `/property-media/**` are all gated)*.
-   - Under **Identity providers**, enable **Google** (and optionally **One-time PIN**).
-   - Click **Next**.
-3. Create an **Allow** Policy:
-   - **Policy name:** `Authorized Buyers`
-   - **Action:** `Allow`
-   - **Include rules → Emails:** explicitly list your admin Gmail and each invited user email (e.g., `you@gmail.com`, `friend@gmail.com`).
-   - Do **not** add an "Everyone" rule.
-   - Click **Next**.
-4. Cookie & Setup Settings:
-   - Keep **HTTP Only** enabled and **SameSite Cookie Attribute** as `Lax` (required for same-origin `fetch` and `EventSource` SSE streams).
-   - Leave **Enable Binding Cookie** off if mobile users switch between Wi-Fi and cellular IPs frequently.
-   - Click **Add application**.
-5. **Copy the Application Audience (`AUD`) Tag**:
-   - Re-open your newly created application → **Overview** tab.
-   - Copy the **Application Audience (AUD) Tag** for `cf.access.aud` / `CF_ACCESS_AUD`.
-
----
-
-## Step 4 — SSL/TLS, Caching & WAF Rate Limiting
-
-In the standard **Cloudflare Dashboard** (`dash.cloudflare.com`) for `yourdomain.com`:
-
-1. **SSL/TLS → Edge Certificates**:
-   - Enable **Always Use HTTPS**.
-   - Set **Minimum TLS Version** to `TLS 1.2` (or `TLS 1.3`).
-2. **Caching → Configuration**:
-   - Keep default caching; `/property-media/**` already sets `Cache-Control: private` in [WebMvcConfig.java](src/main/java/com/scotland/propertyagent/config/WebMvcConfig.java), and SSE streams send `no-cache, no-transform`.
-3. **Security → WAF → Rate limiting rules** *(Free tier includes 1 custom rate-limiting rule)*:
-   - **Rule name:** `Protect AI and Scrape APIs`
-   - **If incoming requests match:**
-     - `Hostname` equals `homes.yourdomain.com`
-     - **AND** (`URI Path` starts with `/api/chat` **OR** `URI Path` starts with `/api/properties/scrape` **OR** `URI Path` contains `/home-report` **OR** `URI Path` contains `/commute-research`)
-   - **When rate exceeds:** `20 requests` per `10 seconds` *(or plan equivalent window)*
-   - **With the same characteristics:** `IP`
-   - **Action:** `Block` for `10 seconds` *(or minimum plan duration)*.
-
----
-
-## Authentication Modes (Config-Driven)
-
-Authentication is controlled cleanly via environment variables in [application.yml](src/main/resources/application.yml#L103-L113):
-
-- **Default Local Mode (`CF_ACCESS_ENABLED=false`, `LOCAL_AUTH_ENABLED=true`):**
-  Cloudflare Access is **disabled by default**. On startup, the UI prompts for local administrator credentials (`LOCAL_ADMIN_USERNAME=admin`, `LOCAL_ADMIN_PASSWORD=N011KNWS` unless overridden), issuing an `HttpOnly` `PA_LOCAL_SESSION` cookie and also accepting HTTP Basic Auth on `/api/*`.
-- **Cloudflare Tunnel Mode (`CF_ACCESS_ENABLED=true`):**
-  Switches authentication to Cloudflare Zero Trust Access JWTs (`Cf-Access-Jwt-Assertion` / `CF_Authorization`) with per-user isolation for every invited email.
-
----
-
-## Step 5 — Origin Environment Variables & Spring Boot Launch
-
-All flags map directly to [application.yml](src/main/resources/application.yml#L100-L109):
-
-| Environment Variable | Production Value | Purpose |
-|---|---|---|
-| `SERVER_ADDRESS` | `127.0.0.1` | Bind Spring Boot to loopback only so LAN/external traffic cannot bypass Cloudflare |
-| `ALLOW_LAN_ACCESS` | `false` | Restrict `LocalRequestGuardFilter` to loopback + `ALLOWED_HOSTS` |
-| `ALLOWED_HOSTS` | `homes.yourdomain.com` | Whitelist public hostname in `LocalRequestGuardFilter` (comma-separated if multiple) |
-| `CF_ACCESS_ENABLED` | `true` | Enforce RS256/RS384/RS512 JWKS JWT verification on requests in `CloudflareAccessAuthFilter` |
-| `CF_ACCESS_TEAM_DOMAIN` | `myteam.cloudflareaccess.com` | JWKS discovery host (`https://<team>/cdn-cgi/access/certs`) & JWT `iss` check |
-| `CF_ACCESS_AUD` | `<64-char-hex-AUD-tag>` | Verifies JWT `aud` matches your Access Application |
-| `ADMIN_EMAILS` | `you@gmail.com` | Comma-separated emails granted `ADMIN` role; all other authenticated emails receive `USER` |
-| `CF_ACCESS_ALLOW_LOCAL_BYPASS` | `true` *(optional)* | Allows direct `http://localhost:8080` local-admin access only when `CF-Connecting-IP` and `X-Forwarded-For` are absent |
-
-> [!IMPORTANT]
-> Ensure PostgreSQL (`5432`) and local `llama-server` instances (`8081`, `8082`) remain bound strictly to `127.0.0.1` and are **never** added to Cloudflare Tunnel Public Hostnames.
-
-### Quick Launch on Windows via `cloudflare-tunnel.local.properties` + `run-app-tunnel.cmd`
-
-Edit your gitignored `cloudflare-tunnel.local.properties` (copied from [cloudflare-tunnel.local.properties.example](cloudflare-tunnel.local.properties.example)):
+### Enable in Your Local Config
+Update your gitignored `cloudflare-tunnel.local.properties`:
 
 ```properties
-tunnel.token=<already-set>
-public.hostname=homes.jebilkuruvila.stream
-public.url=https://homes.jebilkuruvila.stream
-
 cf.access.enabled=true
 cf.access.allow-local-bypass=true
-cf.access.team-domain=myteam.cloudflareaccess.com
-cf.access.aud=<paste-your-64-char-aud-tag-here>
+cf.access.team-domain=<your-team>.cloudflareaccess.com
+cf.access.aud=<64-char-aud-tag>
 cf.access.admin-emails=you@gmail.com
 ```
 
-Then launch with **`run-app-tunnel.cmd`** (or `.\run-app.ps1 -PublicTunnel`). The launcher validates `cf.access.team-domain` and `cf.access.aud` before starting Spring Boot and warns if `cf.access.admin-emails` is blank.
+Then run **`run-app-tunnel.cmd`**. `run-app.ps1` validates `cf.access.team-domain` and `cf.access.aud` before starting Spring Boot and warns if `cf.access.admin-emails` is empty (all logins then get standard `USER` role).
 
-### Example Windows PowerShell Launch Script
+### Environment Variable Reference ([application.yml](src/main/resources/application.yml))
 
-Save or run in PowerShell before launching Spring Boot:
-
-```powershell
-$env:SERVER_ADDRESS = "127.0.0.1"
-$env:ALLOW_LAN_ACCESS = "false"
-$env:ALLOWED_HOSTS = "homes.yourdomain.com"
-
-$env:CF_ACCESS_ENABLED = "true"
-$env:CF_ACCESS_ALLOW_LOCAL_BYPASS = "true"
-$env:CF_ACCESS_TEAM_DOMAIN = "myteam.cloudflareaccess.com"
-$env:CF_ACCESS_AUD = "<paste-your-aud-tag-here>"
-$env:ADMIN_EMAILS = "you@gmail.com"
-
-# Optional if PostgreSQL credentials differ from defaults:
-# $env:SPRING_DATASOURCE_PASSWORD = "..."
-
-mvn spring-boot:run
-```
-
-On startup, Flyway automatically applies migrations `V8__app_users.sql`, `V9__user_multiuser_state.sql`, `V10__multi_user_scrape_jobs.sql`, and `V11__user_scrape_schedules.sql` against PostgreSQL.
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `SERVER_ADDRESS` | `0.0.0.0` | Set `127.0.0.1` to block direct LAN access bypassing Cloudflare |
+| `ALLOW_LAN_ACCESS` | `true` | Set `false` to restrict `LocalRequestGuardFilter` to loopback + `ALLOWED_HOSTS` |
+| `ALLOWED_HOSTS` | *(empty)* | Allowed public hostnames (comma-separated; auto-populated by `run-app.ps1 -PublicTunnel`) |
+| `LOCAL_AUTH_ENABLED` | `true` | Local passcode session auth when `CF_ACCESS_ENABLED=false` |
+| `LOCAL_ADMIN_USERNAME` / `LOCAL_ADMIN_PASSWORD` | `admin` / `2026` | Local login credentials (override outside dev) |
+| `CF_ACCESS_ENABLED` | `false` | Enforce RS256/RS384/RS512 JWKS JWT checks in [CloudflareAccessAuthFilter.java](src/main/java/com/scotland/propertyagent/config/CloudflareAccessAuthFilter.java) |
+| `CF_ACCESS_TEAM_DOMAIN` | *(empty)* | JWKS endpoint host (`https://<team>/cdn-cgi/access/certs`) & JWT `iss` check |
+| `CF_ACCESS_AUD` | *(empty)* | Expected JWT `aud` claim (64-char Access App AUD tag) |
+| `ADMIN_EMAILS` | *(empty)* | Comma-separated emails granted `ADMIN` role (others get `USER`) |
+| `CF_ACCESS_ALLOW_LOCAL_BYPASS` | `true` | Allows `http://localhost:8080` local-admin access only when `CF-Connecting-IP` / `X-Forwarded-For` are absent |
 
 ---
 
-## Step 6 — Verification Checklist
+## 4. SSL/TLS, Caching & WAF Rate Limiting
 
-1. **Edge Auth Gate:** Open `https://homes.yourdomain.com` in an Incognito window → Cloudflare Zero Trust Access login challenge appears before any app assets load.
-2. **Admin Verification:**
-   - Sign in with an email listed in `ADMIN_EMAILS`.
-   - Confirm header displays your display name + **`ADMIN`** pill and shows **Tools**, **Clear Properties DB**, **Force Re-Scrape**, and **Logs**.
-   - Check `https://homes.yourdomain.com/api/me` → returns `"role": "ADMIN"` and `"authMode": "CLOUDFLARE_ACCESS"`.
-3. **Standard User Isolation & RBAC:**
-   - Sign in from another browser/incognito profile with an allowed non-admin email.
-   - Confirm `/api/me` returns `"role": "USER"`.
-   - Confirm admin actions (`DELETE /api/properties/clear?confirm=true`, `GET /api/properties/logs`) return `403 Forbidden`.
-   - Shortlist a home, add a private comment, save a target station, and verify those changes do not appear under the admin user's account.
-4. **Live Streaming Check:**
-   - Send a prompt in the AI Chat Assistant (verifies `/api/chat/stream` SSE over Cloudflare).
-   - Start a scrape and verify real-time `/api/properties/scrape-events` updates + the anonymized multi-user queue strip.
+In the **Cloudflare Dashboard** (`dash.cloudflare.com`):
+1. **SSL/TLS → Edge Certificates:** Enable **Always Use HTTPS** and set **Minimum TLS Version** to `TLS 1.2` (or `TLS 1.3`).
+2. **Caching:** Default settings work safely — `/property-media/**` serves private cache headers (`platform.web.media-cache-private: true` in [application.yml](src/main/resources/application.yml)), and SSE endpoints send `Cache-Control: no-cache, no-transform` + `X-Accel-Buffering: no`.
+3. **Security → WAF → Rate limiting rules** *(1 rule included on Free tier)*: match `Hostname` = your app hostname AND paths starting with `/api/chat` or `/api/properties/scrape` (or containing `/home-report` or `/commute-research`), e.g. `20 requests / 10s` per IP.
 
 ---
 
-## Troubleshooting
+## 5. Verification Checklist
+
+1. **Tunnel reachable:** Open your public HTTPS URL in Incognito → loads the login screen (local passcode today, or Cloudflare Access challenge when enabled).
+2. **Zero Trust enabled (when switched on):** Confirm `GET /api/me` returns `"authMode": "CLOUDFLARE_ACCESS"` and `"role": "ADMIN"` for emails in `ADMIN_EMAILS`, and `"role": "USER"` for other allowed emails (with `403 Forbidden` on admin-only endpoints).
+3. **Per-user isolation:** Shortlists, notes, saved stations, and scrape schedules are isolated per authenticated user.
+4. **SSE streams:** Confirm AI Chat (`/api/chat/stream`) and live scrape progress (`/api/properties/scrape-events`) stream cleanly over HTTPS.
+
+---
+
+## 6. Troubleshooting
 
 | Symptom | Likely Cause | Fix |
-|---|---|---|
-| `403 Unexpected Host header` | `ALLOWED_HOSTS` omits your domain | Set `ALLOWED_HOSTS=homes.yourdomain.com` |
-| `403 Cross-origin request rejected` | Tunnel `HTTP Host Header` rewritten to `localhost` | Leave **HTTP Host Header** blank in Tunnel Public Hostname HTTP Settings |
-| `401 Missing or invalid Cloudflare Access JWT` | Wrong `CF_ACCESS_AUD` or `CF_ACCESS_TEAM_DOMAIN`, or Access App Path set too narrowly | Verify **AUD Tag** on the Self-hosted App Overview tab and leave **Path** empty |
-| `502 Bad Gateway` | Spring Boot not listening on `127.0.0.1:8080` | Confirm Spring Boot is running on port `8080` and `SERVER_ADDRESS=127.0.0.1` |
-| Signed in as `USER` instead of `ADMIN` | Email mismatch in `ADMIN_EMAILS` | Check `"email"` returned by `/api/me` and add that exact email to `ADMIN_EMAILS` |
+| :--- | :--- | :--- |
+| `403 Unexpected Host header` | Public hostname missing from `ALLOWED_HOSTS` | Run via `run-app-tunnel.cmd` or add the hostname to `ALLOWED_HOSTS` |
+| `403 Cross-origin request rejected` | Tunnel `HTTP Host Header` rewritten to `localhost` | Leave **HTTP Host Header** blank in Cloudflare Public Hostname HTTP Settings |
+| `401 Missing or invalid Cloudflare Access JWT` | Wrong `cf.access.aud` / `cf.access.team-domain` or narrow Access App Path | Verify the 64-char **AUD Tag** and leave **Path** empty |
+| `502 Bad Gateway` | Spring Boot not listening on port `8080` | Confirm the app is running and healthy on `http://127.0.0.1:8080` |
+| Signed in as `USER` instead of `ADMIN` | Email mismatch in `ADMIN_EMAILS` | Check `"email"` returned by `/api/me` and add that exact address |
