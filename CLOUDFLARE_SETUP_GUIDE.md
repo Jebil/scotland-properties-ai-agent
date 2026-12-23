@@ -11,7 +11,7 @@ Right now, remote access uses a **Cloudflare Tunnel + Local Session Passcode aut
 ```mermaid
 flowchart LR
     USER["Browser / Mobile"]
-    EDGE["Cloudflare Edge (homes.jebilkuruvila.stream or *.trycloudflare.com)"]
+    EDGE["Cloudflare Edge (homes.example.com or *.trycloudflare.com)"]
     TUN["cloudflared Runner (start-cloudflare-tunnel.ps1 -> app-platform infra)"]
     GUARD["LocalRequestGuardFilter (ALLOWED_HOSTS + Origin check)"]
     AUTH["LocalSessionAuthService (PA_LOCAL_SESSION, cf.access.enabled=false)"]
@@ -28,7 +28,7 @@ Double-click **`run-app-tunnel.cmd`** (or run `.\run-app.ps1 -PublicTunnel`). Th
 
 ### Key Current Behaviours
 - **Named Tunnel vs. Quick Tunnel fallback:**
-  - If `tunnel.token` is set (in either properties file), `run-app.ps1` appends `public.hostname` (e.g. `homes.jebilkuruvila.stream`) to `ALLOWED_HOSTS`.
+  - If `tunnel.token` is set (in either properties file), `run-app.ps1` appends `public.hostname` (e.g. `homes.example.com`) to `ALLOWED_HOSTS`.
   - If `tunnel.token` is blank, `start-cloudflare-tunnel.ps1` falls back to a temporary free **Quick Tunnel** and `run-app.ps1` appends `*.trycloudflare.com` to `ALLOWED_HOSTS`.
 - **Shared tunnel runner:** [start-cloudflare-tunnel.ps1](start-cloudflare-tunnel.ps1) is a thin wrapper delegating to `C:\Dev\app-platform\infra\start-cloudflare-tunnel.ps1` with `-PropsFile cloudflare-tunnel.local.properties`.
 - **Authentication:** `cf.access.enabled=false` — users sign in with the local passcode (`local.admin.password` overrides the default `2026`; the launcher prints a warning if the default `2026` is still used on a public tunnel).

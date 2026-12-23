@@ -470,7 +470,7 @@ class Milestone1SecurityAndAuthTest {
 
     @Test
     void localLoginAuthEnforcesCredentialsWhenCloudflareDisabled() throws Exception {
-        LocalSessionAuthService localAuthService = new LocalSessionAuthService(true, "admin", "N011KNWS");
+        LocalSessionAuthService localAuthService = new LocalSessionAuthService(true, "admin", "TestAdminPass123!");
         CloudflareAccessAuthFilter filter = new CloudflareAccessAuthFilter(
             false,
             true,
@@ -503,10 +503,10 @@ class Milestone1SecurityAndAuthTest {
                 .content("{\"username\":\"admin\",\"password\":\"wrongpass\"}"))
             .andExpect(status().isUnauthorized());
 
-        // Valid admin / N011KNWS -> 200 + HttpOnly PA_LOCAL_SESSION cookie
+        // Valid admin / TestAdminPass123! -> 200 + HttpOnly PA_LOCAL_SESSION cookie
         MvcResult loginRes = mvc.perform(post("/api/auth/login")
                 .contentType(MediaType.APPLICATION_JSON)
-                .content("{\"username\":\"admin\",\"password\":\"N011KNWS\"}"))
+                .content("{\"username\":\"admin\",\"password\":\"TestAdminPass123!\"}"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.role").value("ADMIN"))
             .andExpect(jsonPath("$.authMode").value("LOCAL_LOGIN"))
@@ -528,7 +528,7 @@ class Milestone1SecurityAndAuthTest {
             .andExpect(jsonPath("$.authenticated").value(true));
 
         // HTTP Basic Auth works too
-        String basicToken = Base64.getEncoder().encodeToString("admin:N011KNWS".getBytes(StandardCharsets.UTF_8));
+        String basicToken = Base64.getEncoder().encodeToString("admin:TestAdminPass123!".getBytes(StandardCharsets.UTF_8));
         mvc.perform(get("/api/me").header("Authorization", "Basic " + basicToken))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.authMode").value("LOCAL_LOGIN"));
