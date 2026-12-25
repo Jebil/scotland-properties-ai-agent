@@ -13,7 +13,18 @@ param(
 )
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$SharedScript = "C:\Dev\app-platform\infra\start-cloudflare-tunnel.ps1"
+$PlatformDir = $null
+if (-not [string]::IsNullOrWhiteSpace($env:APP_PLATFORM_DIR) -and (Test-Path $env:APP_PLATFORM_DIR)) {
+    $PlatformDir = $env:APP_PLATFORM_DIR
+} else {
+    $SiblingPlatform = Join-Path (Split-Path -Parent $ScriptDir) "app-platform"
+    if (Test-Path $SiblingPlatform) {
+        $PlatformDir = $SiblingPlatform
+    } else {
+        $PlatformDir = "C:\Dev\app-platform"
+    }
+}
+$SharedScript = Join-Path $PlatformDir "infra\start-cloudflare-tunnel.ps1"
 $AppPropsPath = Join-Path $ScriptDir "cloudflare-tunnel.local.properties"
 
 if (-not (Test-Path $SharedScript)) {

@@ -61,6 +61,8 @@ public class ReadOnlySqlExecutor {
             + "user_saved_stations|scrape_job_requests|scrape_coverage_envelopes|"
             + "user_scrape_schedules|flyway_schema_history|information_schema|pg_catalog)\\b");
 
+    private static final Pattern PG_SYSTEM_TABLE_PATTERN = Pattern.compile("\\bpg_[a-z0-9_]+\\b");
+
     public record QueryResult(List<String> columns, List<List<Object>> rows, boolean truncated, long elapsedMs) {}
 
     private final DataSource dataSource;
@@ -238,6 +240,14 @@ public class ReadOnlySqlExecutor {
         java.util.regex.Matcher restricted = RESTRICTED_TABLE_PATTERN.matcher(code);
         if (restricted.find()) {
             throw new IllegalArgumentException("Access to restricted or private table is not allowed: " + restricted.group(1));
+        }
+        java.util.regex.Matcher pgSys = PG_SYSTEM_TABLE_PATTERN.matcher(code);
+        if (pgSys.find()) {
+            throw new IllegalArgumentException("Access to PostgreSQL system table/view is not allowed: " + pgSys.group());
+        }
+        java.util.regex.Matcher restrictedLiteral = RESTRICTED_TABLE_PATTERN.matcher(s.toLowerCase(Locale.ROOT));
+        if (restrictedLiteral.find()) {
+            throw new IllegalArgumentException("Reference to restricted or private table is not allowed: " + restrictedLiteral.group(1));
         }
         return s;
     }

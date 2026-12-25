@@ -2,6 +2,7 @@ package com.scotland.propertyagent.service.app;
 
 import com.scotland.propertyagent.model.StationProfile;
 import com.scotland.propertyagent.repository.IndexedPropertyRepository;
+import com.scotland.propertyagent.service.ai.WebSearchClient;
 import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -183,9 +184,10 @@ public class NetworkRailFeedSyncService {
                 downloadFeed(cleanUser, cleanPass, resolvedFeedType);
                 compileAndReload(refreshPropertyCommutes);
             } catch (Throwable t) {
-                log.warn("Network Rail schedule download/compile failed: {}", t.getMessage());
+                String safeErr = sanitizeErrorMessage(t.getMessage(), cleanPass);
+                log.warn("Network Rail schedule download/compile failed: {}", safeErr);
                 this.state = "FAILED";
-                this.statusMessage = sanitizeErrorMessage(t.getMessage(), cleanPass);
+                this.statusMessage = safeErr;
                 this.finishedAt = Instant.now().toString();
             } finally {
                 runningLock.set(false);
@@ -395,6 +397,14 @@ public class NetworkRailFeedSyncService {
     private void validateRedirectUri(URI nextUri) {
         String scheme = nextUri.getScheme() != null ? nextUri.getScheme().toLowerCase(Locale.ROOT) : "";
         if ("https".equals(scheme)) {
+            if (isLoopbackAuthBaseUrl() && isLoopbackHost(nextUri.getHost())) {
+                return;
+            }
+            try {
+                WebSearchClient.assertPublicHttpUri(nextUri);
+            } catch (Exception ex) {
+                throw new IllegalStateException("Blocked unsafe redirect from Network Rail endpoint: " + ex.getMessage(), ex);
+            }
             return;
         }
         if ("http".equals(scheme) && isLoopbackAuthBaseUrl() && isLoopbackHost(nextUri.getHost())) {

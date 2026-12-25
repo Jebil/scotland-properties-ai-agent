@@ -13,6 +13,7 @@ target/
 
 ### Application data & logs ###
 logs/
+backups/
 *.log
 logFile_IS_UNDEFINED
 /data/

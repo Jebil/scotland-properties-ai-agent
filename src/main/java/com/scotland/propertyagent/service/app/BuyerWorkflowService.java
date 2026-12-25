@@ -145,7 +145,10 @@ public class BuyerWorkflowService {
         Map<String, Integer> commentCounts = loadCommentCounts(uid, listingIds);
         Map<String, BuyerWorkflowState> out = new HashMap<>();
         if (repository != null) {
-            for (UserPropertyStateEntity e : repository.findAllByUserIdAndListingIdIn(uid, listingIds)) {
+            List<UserPropertyStateEntity> rows = listingIds.size() > 200
+                ? repository.findAllByUserId(uid)
+                : repository.findAllByUserIdAndListingIdIn(uid, listingIds);
+            for (UserPropertyStateEntity e : rows) {
                 int cCount = commentCounts.getOrDefault(e.getListingId(), 0);
                 out.put(e.getListingId(), toDto(e, cCount));
             }
@@ -531,8 +534,10 @@ public class BuyerWorkflowService {
         }
         Map<String, Integer> counts = new HashMap<>();
         if (commentRepository != null) {
-            for (UserPropertyCommentRepository.CommentCountProjection row :
-                    commentRepository.countByUserIdAndListingIdIn(uid, listingIds)) {
+            List<UserPropertyCommentRepository.CommentCountProjection> rows = listingIds.size() > 200
+                ? commentRepository.countByUserId(uid)
+                : commentRepository.countByUserIdAndListingIdIn(uid, listingIds);
+            for (UserPropertyCommentRepository.CommentCountProjection row : rows) {
                 counts.put(row.getListingId(), (int) Math.min(Integer.MAX_VALUE, row.getCommentCount()));
             }
             return counts;

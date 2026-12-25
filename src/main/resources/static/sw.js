@@ -1,10 +1,18 @@
-const CACHE_NAME = 'scotland-properties-shell-v12';
+const CACHE_NAME = 'scotland-properties-shell-v14';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
+  '/vendor/tailwind.min.css?v=4',
+  '/vendor/alpine.min.js',
   '/css/ui-polish.css?v=4',
   '/css/dark-mode.css?v=4',
   '/css/card-carousel.css?v=1',
+  '/js/state.js?v=10',
+  '/js/api.js?v=10',
+  '/js/map.js?v=10',
+  '/js/workflow.js?v=10',
+  '/js/chat.js?v=10',
+  '/js/app.js?v=10',
   '/manifest.json',
   '/img/icon.svg',
   '/img/icon-192.png',
@@ -38,12 +46,15 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(req)
       .then((res) => {
-        if (res.ok && url.origin === self.location.origin) {
+        const cacheControl = (res.headers.get('Cache-Control') || '').toLowerCase();
+        if (res.ok && !res.redirected && res.type === 'basic'
+            && url.origin === self.location.origin
+            && !cacheControl.includes('no-store')) {
           const copy = res.clone();
           caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
         }
         return res;
       })
-      .catch(() => caches.match(req))
+      .catch(() => caches.match(req).then((cached) => cached || new Response('Offline', { status: 503 })))
   );
 });

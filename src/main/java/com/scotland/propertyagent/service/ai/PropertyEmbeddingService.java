@@ -43,8 +43,21 @@ public class PropertyEmbeddingService {
     private final String embeddingDocumentPrefix;
     private volatile TransactionTemplate transactionTemplate;
     private volatile TransactionTemplate readOnlyTransactionTemplate;
-    private final ConcurrentHashMap<String, Object> embedLocks = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, Object> criteriaComputeLocks = new ConcurrentHashMap<>();
+    private static final int LOCK_STRIPE_COUNT = 256;
+    private final Object[] embedLockStripes = createLockStripes(LOCK_STRIPE_COUNT);
+    private final Object[] criteriaLockStripes = createLockStripes(LOCK_STRIPE_COUNT);
+
+    private static Object[] createLockStripes(int count) {
+        Object[] stripes = new Object[count];
+        for (int i = 0; i < count; i++) {
+            stripes[i] = new Object();
+        }
+        return stripes;
+    }
+
+    private static Object stripeLock(Object[] stripes, String key) {
+        return stripes[Math.floorMod(key.hashCode(), stripes.length)];
+    }
 
     // SIMP-04: Bounded Caffeine cache for batch criteria vector evaluation (canonical rule -> (listingId -> match))
     private final Cache<String, Map<String, PropertyEmbeddingMatch>> criteriaBatchCache = Caffeine.newBuilder()
@@ -190,88 +203,84 @@ public class PropertyEmbeddingService {
             return Map.of();
         }
 
-        Object lock = criteriaComputeLocks.computeIfAbsent(canonicalKey, k -> new Object());
-        try {
-            synchronized (lock) {
-                cached = criteriaBatchCache.getIfPresent(canonicalKey);
-                if (cached != null) {
-                    return cached;
-                }
-                if (Boolean.TRUE.equals(negativeCriteriaCache.getIfPresent(canonicalKey))) {
-                    return Map.of();
-                }
-
-                float[] queryVec = generateQueryEmbedding(rule.trim());
-                if (queryVec == null || queryVec.length != EXPECTED_EMBEDDING_DIMS) {
-                    negativeCriteriaCache.put(canonicalKey, Boolean.TRUE);
-                    return Map.of();
-                }
-                String vecStr = vectorToString(queryVec);
-                String lexicalQuery = rule.trim();
-
-                String sql = """
-                    WITH vec_hits AS (
-                        SELECT pe.listing_id, pe.chunk_type, pe.chunk_text, pe.image_ref,
-                               COALESCE(1.0 - (pe.embedding <=> ?::vector), 0.0) AS vec_sim,
-                               COALESCE(ts_rank_cd(pe.chunk_tsv, websearch_to_tsquery('english', ?)), 0.0) AS fts_rank
-                        FROM property_embeddings pe
-                        WHERE pe.embedding IS NOT NULL
-                        ORDER BY pe.embedding <=> ?::vector
-                        LIMIT 1000
-                    ),
-                    fts_hits AS (
-                        SELECT pe.listing_id, pe.chunk_type, pe.chunk_text, pe.image_ref,
-                               COALESCE(1.0 - (pe.embedding <=> ?::vector), 0.0) AS vec_sim,
-                               COALESCE(ts_rank_cd(pe.chunk_tsv, websearch_to_tsquery('english', ?)), 0.0) AS fts_rank
-                        FROM property_embeddings pe
-                        WHERE pe.embedding IS NOT NULL
-                          AND pe.chunk_tsv @@ websearch_to_tsquery('english', ?)
-                        ORDER BY fts_rank DESC
-                        LIMIT 1000
-                    ),
-                    merged AS (
-                        SELECT * FROM vec_hits
-                        UNION ALL
-                        SELECT * FROM fts_hits
-                    )
-                    SELECT DISTINCT ON (m.listing_id)
-                           m.listing_id, m.chunk_type, m.chunk_text, m.image_ref,
-                           LEAST(1.0, COALESCE(m.vec_sim, 0.0) + 0.08 * LEAST(1.0, COALESCE(m.fts_rank, 0.0) * 2.5)) AS similarity
-                    FROM merged m
-                    ORDER BY m.listing_id, similarity DESC
-                """;
-
-                try {
-                    Map<String, PropertyEmbeddingMatch> map = new HashMap<>();
-                    executeWithHnswScan(() -> {
-                        jdbcTemplate.query(sql, rs -> {
-                            String lid = rs.getString("listing_id");
-                            map.put(lid, new PropertyEmbeddingMatch(
-                                rs.getDouble("similarity"),
-                                rs.getString("chunk_type"),
-                                rs.getString("chunk_text"),
-                                rs.getString("image_ref")
-                            ));
-                        }, vecStr, lexicalQuery, vecStr, vecStr, lexicalQuery, lexicalQuery);
-                        return null;
-                    });
-
-                    if (!map.isEmpty()) {
-                        Map<String, PropertyEmbeddingMatch> frozen = Map.copyOf(map);
-                        criteriaBatchCache.put(canonicalKey, frozen);
-                        negativeCriteriaCache.invalidate(canonicalKey);
-                        return frozen;
-                    }
-                    negativeCriteriaCache.put(canonicalKey, Boolean.TRUE);
-                    return Map.of();
-                } catch (Exception e) {
-                    log.warn("Batch criteria query failed for '{}': {}", lexicalQuery, e.getMessage());
-                    negativeCriteriaCache.put(canonicalKey, Boolean.TRUE);
-                    return Map.of();
-                }
+        Object lock = stripeLock(criteriaLockStripes, canonicalKey);
+        synchronized (lock) {
+            cached = criteriaBatchCache.getIfPresent(canonicalKey);
+            if (cached != null) {
+                return cached;
             }
-        } finally {
-            criteriaComputeLocks.remove(canonicalKey, lock);
+            if (Boolean.TRUE.equals(negativeCriteriaCache.getIfPresent(canonicalKey))) {
+                return Map.of();
+            }
+
+            float[] queryVec = generateQueryEmbedding(rule.trim());
+            if (queryVec == null || queryVec.length != EXPECTED_EMBEDDING_DIMS) {
+                negativeCriteriaCache.put(canonicalKey, Boolean.TRUE);
+                return Map.of();
+            }
+            String vecStr = vectorToString(queryVec);
+            String lexicalQuery = rule.trim();
+
+            String sql = """
+                WITH vec_hits AS (
+                    SELECT pe.listing_id, pe.chunk_type, pe.chunk_text, pe.image_ref,
+                           COALESCE(1.0 - (pe.embedding <=> ?::vector), 0.0) AS vec_sim,
+                           COALESCE(ts_rank_cd(pe.chunk_tsv, websearch_to_tsquery('english', ?)), 0.0) AS fts_rank
+                    FROM property_embeddings pe
+                    WHERE pe.embedding IS NOT NULL
+                    ORDER BY pe.embedding <=> ?::vector
+                    LIMIT 4000
+                ),
+                fts_hits AS (
+                    SELECT pe.listing_id, pe.chunk_type, pe.chunk_text, pe.image_ref,
+                           COALESCE(1.0 - (pe.embedding <=> ?::vector), 0.0) AS vec_sim,
+                           COALESCE(ts_rank_cd(pe.chunk_tsv, websearch_to_tsquery('english', ?)), 0.0) AS fts_rank
+                    FROM property_embeddings pe
+                    WHERE pe.embedding IS NOT NULL
+                      AND pe.chunk_tsv @@ websearch_to_tsquery('english', ?)
+                    ORDER BY fts_rank DESC
+                    LIMIT 4000
+                ),
+                merged AS (
+                    SELECT * FROM vec_hits
+                    UNION ALL
+                    SELECT * FROM fts_hits
+                )
+                SELECT DISTINCT ON (m.listing_id)
+                       m.listing_id, m.chunk_type, m.chunk_text, m.image_ref,
+                       LEAST(1.0, COALESCE(m.vec_sim, 0.0) + 0.08 * LEAST(1.0, COALESCE(m.fts_rank, 0.0) * 2.5)) AS similarity
+                FROM merged m
+                ORDER BY m.listing_id, similarity DESC
+            """;
+
+            try {
+                Map<String, PropertyEmbeddingMatch> map = new HashMap<>();
+                executeWithHnswScan(() -> {
+                    jdbcTemplate.query(sql, rs -> {
+                        String lid = rs.getString("listing_id");
+                        map.put(lid, new PropertyEmbeddingMatch(
+                            rs.getDouble("similarity"),
+                            rs.getString("chunk_type"),
+                            rs.getString("chunk_text"),
+                            rs.getString("image_ref")
+                        ));
+                    }, vecStr, lexicalQuery, vecStr, vecStr, lexicalQuery, lexicalQuery);
+                    return null;
+                });
+
+                if (!map.isEmpty()) {
+                    Map<String, PropertyEmbeddingMatch> frozen = Map.copyOf(map);
+                    criteriaBatchCache.put(canonicalKey, frozen);
+                    negativeCriteriaCache.invalidate(canonicalKey);
+                    return frozen;
+                }
+                negativeCriteriaCache.put(canonicalKey, Boolean.TRUE);
+                return Map.of();
+            } catch (Exception e) {
+                log.warn("Batch criteria query failed for '{}': {}", lexicalQuery, e.getMessage());
+                negativeCriteriaCache.put(canonicalKey, Boolean.TRUE);
+                return Map.of();
+            }
         }
     }
 
@@ -297,6 +306,21 @@ public class PropertyEmbeddingService {
             clearCriteriaBatchCache();
         } catch (Exception e) {
             log.debug("[{}] Failed marking OVERVIEW embedding stale: {}", listingId, e.getMessage());
+        }
+    }
+
+    public void markListingEmbeddingsStale(String listingId) {
+        if (listingId == null || listingId.isBlank() || jdbcTemplate == null) {
+            return;
+        }
+        try {
+            jdbcTemplate.update(
+                "UPDATE property_embeddings SET embedding_stale = TRUE WHERE listing_id = ?",
+                listingId
+            );
+            clearCriteriaBatchCache();
+        } catch (Exception e) {
+            log.debug("[{}] Failed marking embeddings stale: {}", listingId, e.getMessage());
         }
     }
 
@@ -442,7 +466,7 @@ public class PropertyEmbeddingService {
             batchArgs.add(new Object[]{listingId, chunk.chunkType(), chunk.chunkText(), chunk.imageRef(), vectorToString(vec)});
         }
 
-        Object listingLock = embedLocks.computeIfAbsent(listingId, k -> new Object());
+        Object listingLock = stripeLock(embedLockStripes, listingId);
         try {
             synchronized (listingLock) {
                 Runnable writeAction = () -> {
@@ -464,8 +488,6 @@ public class PropertyEmbeddingService {
         } catch (Exception e) {
             log.error("[{}] Error inserting embeddings into PostgreSQL: {}", listingId, e.getMessage(), e);
             return 0;
-        } finally {
-            embedLocks.remove(listingId, listingLock);
         }
     }
 

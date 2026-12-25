@@ -887,6 +887,9 @@ public class OllamaAgentService {
             }
 
             for (int i = 0; i < validPaths.size(); i++) {
+                if (Thread.currentThread().isInterrupted()) {
+                    break;
+                }
                 Path p = validPaths.get(i);
                 int photoNum = startIndex + validOriginalIndices.get(i) + 1;
                 String note = parsed.get(i + 1);
@@ -919,6 +922,9 @@ public class OllamaAgentService {
     private List<String> inspectBatchOneByOne(String visionModelName, List<Path> batch, int startIndex, int totalFiles) {
         List<String> fallbacks = new ArrayList<>();
         for (int i = 0; i < batch.size(); i++) {
+            if (Thread.currentThread().isInterrupted()) {
+                break;
+            }
             Path p = batch.get(i);
             int photoNum = startIndex + i + 1;
             String note = inspectSingleLocalImage(

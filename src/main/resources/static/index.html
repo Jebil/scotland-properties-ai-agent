@@ -30,12 +30,12 @@
             } catch (e) {}
         })();
     </script>
-    <script defer src="/js/state.js?v=8"></script>
-    <script defer src="/js/api.js?v=8"></script>
-    <script defer src="/js/map.js?v=8"></script>
-    <script defer src="/js/workflow.js?v=8"></script>
-    <script defer src="/js/chat.js?v=8"></script>
-    <script defer src="/js/app.js?v=8"></script>
+    <script defer src="/js/state.js?v=10"></script>
+    <script defer src="/js/api.js?v=10"></script>
+    <script defer src="/js/map.js?v=10"></script>
+    <script defer src="/js/workflow.js?v=10"></script>
+    <script defer src="/js/chat.js?v=10"></script>
+    <script defer src="/js/app.js?v=10"></script>
     <script defer src="/vendor/alpine.min.js"></script>
     <script>if ('serviceWorker' in navigator) { window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {})); }</script>
 </head>
@@ -207,14 +207,23 @@
                             class="px-3 py-2 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 border border-slate-300 font-semibold transition">
                         ↻ Retry Failed Queue
                     </button>
-                    <button type="button" @click="triggerDailyScheduleNow()" :disabled="adminActionBusy"
+                    <button type="button" @click="triggerDailyScheduleNow(Boolean(dailyScheduleStatus && dailyScheduleStatus.ranToday))"
+                            :disabled="adminActionBusy || Boolean(dailyScheduleStatus && dailyScheduleStatus.inProgressToday)"
                             class="px-3 py-2 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-700 border border-slate-300 font-semibold transition">
-                        🕒 Trigger Daily Sweep Now
+                        <span x-text="(dailyScheduleStatus && dailyScheduleStatus.inProgressToday) ? '⏳ Daily Sweep Running...' : ((dailyScheduleStatus && dailyScheduleStatus.ranToday) ? '↻ Re-Run Daily Sweep Now' : '▶ Run Missed ' + ((dailyScheduleStatus && dailyScheduleStatus.scheduledTimeUk) || '04:00') + ' Sweep')"></span>
                     </button>
                     <button type="button" @click="closeAdminPage(); toggleLogs()"
                             class="px-3 py-2 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-semibold transition">
                         📋 View Live Server Logs
                     </button>
+                </div>
+                <div x-show="dailyScheduleStatus" class="flex flex-wrap items-center gap-2 text-xs">
+                    <span class="px-2 py-0.5 rounded font-semibold border"
+                          :class="(dailyScheduleStatus && dailyScheduleStatus.inProgressToday) ? 'bg-indigo-50 text-indigo-700 border-indigo-200' : ((dailyScheduleStatus && dailyScheduleStatus.ranToday) ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200')"
+                          x-text="(dailyScheduleStatus && dailyScheduleStatus.inProgressToday) ? 'Queued / running today' : ((dailyScheduleStatus && dailyScheduleStatus.ranToday) ? 'Ran today (' + (dailyScheduleStatus.lastDailyJobStatus || 'DONE') + ')' : (dailyScheduleStatus && dailyScheduleStatus.missedToday ? 'Not run yet today (' + (dailyScheduleStatus.scheduledTimeUk || '04:00') + ' UK missed)' : 'Scheduled for ' + ((dailyScheduleStatus && dailyScheduleStatus.scheduledTimeUk) || '04:00') + ' UK'))"></span>
+                    <span x-show="dailyScheduleStatus && dailyScheduleStatus.consolidatedSweeps"
+                          class="text-slate-500"
+                          x-text="(dailyScheduleStatus && dailyScheduleStatus.consolidatedSweeps ? dailyScheduleStatus.consolidatedSweeps.length : 0) + ' consolidated sweep(s)'"></span>
                 </div>
                 <p x-show="adminActionStatus" class="text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg px-3 py-2" x-text="adminActionStatus"></p>
             </div>
@@ -488,6 +497,29 @@
                         </div>
                     </div>
                 </div>
+            </div>
+        </div>
+
+        <!-- Admin Notice: Today's 4:00 AM daily scrape missed -->
+        <div x-cloak x-show="isAdmin() && dailyScheduleStatus && dailyScheduleStatus.missedToday && !dailyScheduleDismissed && !scrapeJob.running"
+             class="rounded-xl border border-amber-300 bg-amber-50 text-amber-900 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs shadow-sm">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+                <span class="font-bold">🕒 Today's <span x-text="(dailyScheduleStatus && dailyScheduleStatus.scheduledTimeUk) || '04:00'"></span> AM UK daily scrape hasn't run yet</span>
+                <span x-show="dailyScheduleStatus && dailyScheduleStatus.consolidatedSweeps"
+                      class="text-amber-700"
+                      x-text="'(' + (dailyScheduleStatus && dailyScheduleStatus.consolidatedSweeps ? dailyScheduleStatus.consolidatedSweeps.length : 0) + ' consolidated sweep(s))'"></span>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+                <button type="button"
+                        @click="triggerDailyScheduleNow(false)"
+                        :disabled="adminActionBusy"
+                        class="px-2.5 py-1 rounded-lg bg-amber-700 hover:bg-amber-600 disabled:opacity-50 text-white font-semibold text-[11px] transition shadow-sm">
+                    <span x-text="adminActionBusy ? 'Starting...' : '▶ Run 4 AM Scrape Now'"></span>
+                </button>
+                <button type="button"
+                        aria-label="Dismiss daily scrape reminder"
+                        @click="dailyScheduleDismissed = true"
+                        class="text-amber-700 hover:text-slate-900 font-bold px-1.5">✕</button>
             </div>
         </div>
 
@@ -3043,6 +3075,7 @@
 
     <!-- Bottom-Left Toast Stack -->
     <div x-cloak x-show="toasts && toasts.length > 0"
+         role="status" aria-live="polite" aria-atomic="true"
          class="ai-chat-toast-stack fixed bottom-5 left-4 z-[65] space-y-2 max-w-sm"
          :class="compareIds.length > 0 && !showCompareModal && !chatOpen ? 'ui-toast-stack--raised' : ''">
         <template x-for="t in toasts" :key="t.id">

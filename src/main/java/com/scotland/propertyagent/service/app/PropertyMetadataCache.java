@@ -23,6 +23,7 @@ public class PropertyMetadataCache {
         .build();
 
     private volatile List<String> cachedSuggestions = null;
+    private volatile List<String> cachedRuralSuggestions = null;
 
     public ExtractedPropertyMetadata computeIfAbsent(String listingId, Function<String, ExtractedPropertyMetadata> mappingFunction) {
         return listingId == null ? null : cache.get(listingId, mappingFunction);
@@ -35,20 +36,20 @@ public class PropertyMetadataCache {
     public void put(String listingId, ExtractedPropertyMetadata metadata) {
         if (listingId != null && metadata != null) {
             cache.put(listingId, metadata);
-            this.cachedSuggestions = null;
+            invalidateSuggestions();
         }
     }
 
     public void invalidate(String listingId) {
         if (listingId != null) {
             cache.invalidate(listingId);
-            this.cachedSuggestions = null;
+            invalidateSuggestions();
         }
     }
 
     public void clear() {
         cache.invalidateAll();
-        this.cachedSuggestions = null;
+        invalidateSuggestions();
     }
 
     public List<String> getCachedSuggestions() {
@@ -59,8 +60,17 @@ public class PropertyMetadataCache {
         this.cachedSuggestions = suggestions != null ? List.copyOf(suggestions) : null;
     }
 
+    public List<String> getCachedRuralSuggestions() {
+        return cachedRuralSuggestions;
+    }
+
+    public void setCachedRuralSuggestions(List<String> suggestions) {
+        this.cachedRuralSuggestions = suggestions != null ? List.copyOf(suggestions) : null;
+    }
+
     public void invalidateSuggestions() {
         this.cachedSuggestions = null;
+        this.cachedRuralSuggestions = null;
     }
 
     public int size() {

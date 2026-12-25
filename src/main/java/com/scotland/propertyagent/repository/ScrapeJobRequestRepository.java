@@ -30,6 +30,13 @@ public interface ScrapeJobRequestRepository extends JpaRepository<ScrapeJobReque
 
     Optional<ScrapeJobRequestEntity> findFirstByStatusOrderByCreatedAtAscJobIdAsc(String status);
 
+    Optional<ScrapeJobRequestEntity> findFirstBySourceOrderByCreatedAtDescJobIdDesc(String source);
+
+    List<ScrapeJobRequestEntity> findBySourceAndCreatedAtGreaterThanEqualOrderByCreatedAtDescJobIdDesc(
+        String source,
+        java.time.Instant since
+    );
+
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Transactional
     @Query("UPDATE ScrapeJobRequestEntity j SET j.status = 'QUEUED', j.startedAt = null WHERE j.status = 'RUNNING'")

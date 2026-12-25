@@ -66,9 +66,12 @@ window.propertyAgentApp = function propertyAgentApp() {
         trackedMyJobId: null,
         cancellingQueueJob: false,
         coverageAbortController: null,
+        coverageSequenceId: 0,
         myScrapeSchedule: null,
         savingSchedule: false,
         scheduleStatusMsg: '',
+        dailyScheduleStatus: null,
+        dailyScheduleDismissed: false,
         authRequired: false,
         loginUsername: 'admin',
         loginPassword: '',
@@ -637,8 +640,7 @@ window.propertyAgentApp = function propertyAgentApp() {
             }
         },
 
-        async initApp() {
-            this.applyTheme(this.darkMode);
+        bindLifecycleListeners() {
             if (!this._scrollListenerBound) {
                 this._scrollListenerBound = true;
                 this._scrollHandler = () => {
@@ -658,6 +660,7 @@ window.propertyAgentApp = function propertyAgentApp() {
                 this.pageshowBound = true;
                 window.addEventListener('pageshow', (e) => {
                     if (e && e.persisted) {
+                        this.bindLifecycleListeners();
                         this.refreshLiveStateOnWake();
                         this.refreshMap(false);
                     }
@@ -679,6 +682,11 @@ window.propertyAgentApp = function propertyAgentApp() {
                 };
                 window.addEventListener('online', this._onlineHandler);
             }
+        },
+
+        async initApp() {
+            this.applyTheme(this.darkMode);
+            this.bindLifecycleListeners();
             if (!this._cfExpiredBound) {
                 this._cfExpiredBound = true;
                 window.addEventListener('cf-access-expired', () => {
@@ -785,7 +793,8 @@ window.propertyAgentApp = function propertyAgentApp() {
                 this.loadWorkflowSummary(),
                 this.loadQueueStats(),
                 this.loadScrapeJobs(),
-                this.loadMyScrapeSchedule()
+                this.loadMyScrapeSchedule(),
+                this.loadDailyScheduleStatus()
             ]);
             if (this.embeddingInProgress) {
                 this.startEmbeddingPoll();
@@ -1645,6 +1654,7 @@ window.propertyAgentApp = function propertyAgentApp() {
                             await this.fetchEmbeddingStats();
                             await this.loadWorkflowSummary();
                             await this.loadQueueStats();
+                            await this.loadDailyScheduleStatus();
                             await this.checkScrapeCoverage();
                             await this.runRanker();
                             if (this.showLogs) await this.loadLogs();
@@ -2556,8 +2566,10 @@ window.propertyAgentApp = function propertyAgentApp() {
                 try { this.coverageAbortController.abort(); } catch (e) {}
             }
             this.coverageAbortController = new AbortController();
+            const seq = ++this.coverageSequenceId;
             try {
                 const res = await Api.checkScrapeCoverage(this.buildSanitizedFilters(), this.coverageAbortController.signal);
+                if (seq !== this.coverageSequenceId) return;
                 this.coverageStatus = State.createDefaultCoverageStatus(res);
             } catch (e) {
                 if (e && e.name === 'AbortError') return;
@@ -3829,7 +3841,10 @@ window.propertyAgentApp = function propertyAgentApp() {
             this.adminRailError = '';
             this.adminRailSuccess = '';
             this.adminActionStatus = '';
-            await this.loadAdminRailStatus();
+            await Promise.all([
+                this.loadAdminRailStatus(),
+                this.loadDailyScheduleStatus()
+            ]);
         },
 
         closeAdminPage() {
@@ -3955,14 +3970,30 @@ window.propertyAgentApp = function propertyAgentApp() {
             }
         },
 
-        async triggerDailyScheduleNow() {
+        async loadDailyScheduleStatus() {
+            if (!this.isAdmin()) return;
+            try {
+                this.dailyScheduleStatus = await Api.getDailyScheduleStatus();
+            } catch (e) {
+                this.dailyScheduleStatus = null;
+            }
+        },
+
+        async triggerDailyScheduleNow(force = false) {
             if (!this.isAdmin() || this.adminActionBusy) return;
             this.adminActionBusy = true;
             this.adminActionStatus = '';
             try {
-                const res = await Api.triggerDailyScheduleNow();
+                const res = await Api.triggerDailyScheduleNow(Boolean(force));
                 this.adminActionStatus = (res && (res.statusMessage || res.message)) || 'Daily consolidated scrape triggered.';
-                await this.loadScrapeStatus(false);
+                if (res && res.accepted) {
+                    this.dailyScheduleDismissed = true;
+                }
+                await Promise.all([
+                    this.loadDailyScheduleStatus(),
+                    this.loadScrapeJobs(),
+                    this.loadScrapeStatus(false)
+                ]);
             } catch (e) {
                 this.adminActionStatus = 'Daily schedule error: ' + ((e && e.message) ? e.message : 'failed');
             } finally {

@@ -127,6 +127,11 @@ public class ScrapeJobStateTracker {
         t.setDaemon(true);
         return t;
     });
+    private final java.util.concurrent.ExecutorService sseDispatchExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "sse-ordered-dispatch");
+        t.setDaemon(true);
+        return t;
+    });
 
     public ScrapeJobStateTracker() {
         this.stateRef = new AtomicReference<>(JobState.initial(0L));
@@ -148,6 +153,7 @@ public class ScrapeJobStateTracker {
     @PreDestroy
     public void shutdown() {
         coalesceScheduler.shutdownNow();
+        sseDispatchExecutor.shutdownNow();
     }
 
     public Runnable subscribe(Consumer<RightmoveScraperService.ScrapeJobStatus> listener) {
@@ -177,7 +183,7 @@ public class ScrapeJobStateTracker {
         if (elapsed >= PROGRESS_THROTTLE_MS && lastBroadcastEpochMs.compareAndSet(prev, now)) {
             pendingTrailingBroadcast.set(false);
             SequencedSnapshot sequenced = captureSequencedSnapshot();
-            Thread.ofVirtual().name("sse-progress-push").start(() -> dispatchSnapshotToListeners(sequenced.seq(), sequenced.status()));
+            sseDispatchExecutor.execute(() -> dispatchSnapshotToListeners(sequenced.seq(), sequenced.status()));
         } else if (pendingTrailingBroadcast.compareAndSet(false, true)) {
             long delay = Math.max(25L, PROGRESS_THROTTLE_MS - Math.max(0L, elapsed));
             try {
@@ -185,7 +191,7 @@ public class ScrapeJobStateTracker {
                     if (pendingTrailingBroadcast.compareAndSet(true, false)) {
                         lastBroadcastEpochMs.set(System.currentTimeMillis());
                         SequencedSnapshot sequenced = captureSequencedSnapshot();
-                        dispatchSnapshotToListeners(sequenced.seq(), sequenced.status());
+                        sseDispatchExecutor.execute(() -> dispatchSnapshotToListeners(sequenced.seq(), sequenced.status()));
                     }
                 }, delay, TimeUnit.MILLISECONDS);
             } catch (Exception e) {
@@ -201,12 +207,12 @@ public class ScrapeJobStateTracker {
                 return;
             }
             lastDispatchedSeq = seq;
-        }
-        for (Consumer<RightmoveScraperService.ScrapeJobStatus> listener : listeners) {
-            try {
-                listener.accept(snapshot);
-            } catch (Exception ex) {
-                log.debug("SSE listener callback exception: {}", ex.getMessage());
+            for (Consumer<RightmoveScraperService.ScrapeJobStatus> listener : listeners) {
+                try {
+                    listener.accept(snapshot);
+                } catch (Exception ex) {
+                    log.debug("SSE listener callback exception: {}", ex.getMessage());
+                }
             }
         }
     }

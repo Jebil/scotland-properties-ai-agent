@@ -1515,7 +1515,10 @@ public class PropertyIngestionPipeline {
 
                     repository.save(target);
                     if (metadataCache != null) {
-                        metadataCache.put(target.getListingId(), meta);
+                        metadataCache.invalidate(target.getListingId());
+                    }
+                    if (embeddingService != null) {
+                        embeddingService.markListingEmbeddingsStale(target.getListingId());
                     }
 
                     submitAsyncEmbedding(target);

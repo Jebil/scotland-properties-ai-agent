@@ -190,18 +190,32 @@ public class LocalSessionAuthService {
         if (auth == null || !auth.regionMatches(true, 0, "Basic ", 0, 6)) {
             return false;
         }
+        String clientKey = (request.getRemoteAddr() != null && !request.getRemoteAddr().isBlank())
+            ? request.getRemoteAddr()
+            : "unknown";
+        if (isRateLimited(clientKey)) {
+            return false;
+        }
         try {
             byte[] decoded = Base64.getDecoder().decode(auth.substring(6).trim());
             String pair = new String(decoded, StandardCharsets.UTF_8);
             int colonIdx = pair.indexOf(':');
             if (colonIdx < 0) {
+                recordFailedAttempt(clientKey);
                 return false;
             }
             String u = pair.substring(0, colonIdx);
             String p = pair.substring(colonIdx + 1);
-            return MessageDigest.isEqual(u.getBytes(StandardCharsets.UTF_8), expectedUsernameBytes)
+            boolean valid = MessageDigest.isEqual(u.getBytes(StandardCharsets.UTF_8), expectedUsernameBytes)
                 && MessageDigest.isEqual(p.getBytes(StandardCharsets.UTF_8), expectedPasswordBytes);
+            if (valid) {
+                clearFailedAttempts(clientKey);
+            } else {
+                recordFailedAttempt(clientKey);
+            }
+            return valid;
         } catch (Exception e) {
+            recordFailedAttempt(clientKey);
             return false;
         }
     }

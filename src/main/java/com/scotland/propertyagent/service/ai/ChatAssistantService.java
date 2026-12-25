@@ -399,7 +399,7 @@ public class ChatAssistantService {
         } catch (Exception e) {
             log.warn("Chat assistant failed after {}ms: {}", System.currentTimeMillis() - chatStartMs, e.getMessage(), e);
             ChatResponse errResp = new ChatResponse("The local AI model is unavailable right now (" + e.getMessage()
-                + "). Check that Ollama is running.", actions, trace, accumulatedThinking.toString(), chatModel);
+                + "). Check that the local llama.cpp server is running.", actions, trace, accumulatedThinking.toString(), chatModel);
             listener.onEvent("done", errResp);
             return errResp;
         }

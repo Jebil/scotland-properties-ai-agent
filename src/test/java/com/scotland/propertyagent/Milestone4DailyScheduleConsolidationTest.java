@@ -41,10 +41,14 @@ import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -324,5 +328,95 @@ class Milestone4DailyScheduleConsolidationTest {
         assertTrue(sql.contains("ADD COLUMN IF NOT EXISTS household_id VARCHAR(64)"));
         assertTrue(sql.contains("CREATE TABLE IF NOT EXISTS user_scrape_schedules"));
         assertTrue(sql.contains("CREATE INDEX IF NOT EXISTS idx_user_scrape_schedules_enabled"));
+    }
+
+    @Test
+    void missedDailyScrapeStatusAndAdminTriggerGuardAgainstDuplicates() throws Exception {
+        IndexedPropertyRepository repoStub = (IndexedPropertyRepository) Proxy.newProxyInstance(
+            IndexedPropertyRepository.class.getClassLoader(),
+            new Class<?>[]{IndexedPropertyRepository.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "count" -> 0L;
+                case "findAll", "findAllMetadataJson", "findAllStationUpgradeProjections" -> List.of();
+                default -> null;
+            }
+        );
+
+        RightmoveScraperService scraper = new RightmoveScraperService(
+            repoStub,
+            new ScrapeJobStateTracker(repoStub),
+            new RightmovePortalClient(null, stationService, om, "TestAgent"),
+            new OnTheMarketPortalClient(om, "TestAgent"),
+            null,
+            new PropertyMediaService()
+        );
+        coordinator = new ScrapeJobCoordinator(scraper, stationService, om, false);
+        coordinator.setUserScrapeScheduleService(scheduleService);
+
+        DailyFetchScheduleProperties props = new DailyFetchScheduleProperties();
+        props.setEnabled(true);
+        props.setCron("0 0 4 * * *");
+        scheduler = new PropertyDailyFetchScheduler(scraper, props);
+        scheduler.setDailyScheduleConsolidator(consolidator);
+        scheduler.setUserScrapeScheduleService(scheduleService);
+        scheduler.setScrapeJobCoordinator(coordinator);
+        scheduler.setStationCommuteService(stationService);
+
+        OllamaAgentService ollama = new OllamaAgentService(om, null, "http://127.0.0.1:1", "gemma4:E2B", "gemma4:E2B");
+        PropertyAgentController controller = new PropertyAgentController(
+            repoStub, stationService, ollama, scraper, null, new PropertyMetadataCache(),
+            new BuyerWorkflowService(), new HomeReportAnalyzerService(om, null, "gemma4:E2B"),
+            new ScotlandSchoolAndAreaService(om), new CommuteAdvisoryService(stationService, ollama), om, null
+        );
+        controller.setDailyFetchScheduler(scheduler);
+        MockMvc ctrlMvc = MockMvcBuilders.standaloneSetup(controller)
+            .setControllerAdvice(new GlobalApiExceptionHandler())
+            .build();
+
+        ZoneId uk = ZoneId.of("Europe/London");
+
+        // 1. Before 04:00 UK -> not missed yet
+        scheduler.setClock(Clock.fixed(Instant.parse("2026-12-25T02:30:00Z"), uk));
+        ctrlMvc.perform(get("/api/properties/scrape/schedule"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.ranToday").value(false))
+            .andExpect(jsonPath("$.missedToday").value(false))
+            .andExpect(jsonPath("$.scheduledTimeUk").value("04:00"));
+
+        // 2. After 04:00 UK with no run -> missedToday=true
+        scheduler.setClock(Clock.fixed(Instant.parse("2026-12-25T10:15:00Z"), uk));
+        ctrlMvc.perform(get("/api/properties/scrape/schedule"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.ranToday").value(false))
+            .andExpect(jsonPath("$.missedToday").value(true))
+            .andExpect(jsonPath("$.lastDailyJobStatus").value("NOT_RUN"));
+
+        // 3. Non-admin cannot trigger -> 403 Forbidden
+        ctrlMvc.perform(post("/api/properties/scrape/schedule/trigger").with(asUser(USER_A)))
+            .andExpect(status().isForbidden());
+
+        // 4. Admin triggers missed 4 AM scrape -> 202 Accepted, flips ranToday=true & missedToday=false
+        ctrlMvc.perform(post("/api/properties/scrape/schedule/trigger").with(asUser(ADMIN_USER)))
+            .andExpect(status().isAccepted())
+            .andExpect(jsonPath("$.accepted").value(true));
+
+        ctrlMvc.perform(get("/api/properties/scrape/schedule"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.ranToday").value(true))
+            .andExpect(jsonPath("$.missedToday").value(false));
+
+        assertEquals(1, coordinator.getQueueSnapshotForUser(ADMIN_USER).queuedCount());
+
+        // 5. Duplicate admin trigger without force -> 409 Conflict (no duplicate job queued)
+        ctrlMvc.perform(post("/api/properties/scrape/schedule/trigger").with(asUser(ADMIN_USER)))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.accepted").value(false));
+
+        assertEquals(1, coordinator.getQueueSnapshotForUser(ADMIN_USER).queuedCount());
+
+        // 6. Explicit force=true allows re-running -> 202 Accepted
+        ctrlMvc.perform(post("/api/properties/scrape/schedule/trigger?force=true").with(asUser(ADMIN_USER)))
+            .andExpect(status().isAccepted())
+            .andExpect(jsonPath("$.accepted").value(true));
     }
 }

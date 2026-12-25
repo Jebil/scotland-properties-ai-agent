@@ -1240,24 +1240,41 @@ public class StationCommuteService {
         String targetLabel = (targetLocation == null || targetLocation.isBlank())
             ? "Glasgow Central"
             : targetLocation.trim();
-        double[] propCoords = resolveEffectivePropertyCoords(entity, nearestRail);
-        double[] targetCoords = (preResolvedTargetCoords != null && preResolvedTargetCoords.length >= 2
-                && isValidCoordinates(preResolvedTargetCoords[0], preResolvedTargetCoords[1]))
-            ? preResolvedTargetCoords
-            : resolveCenterCoordinates(targetLabel);
-        double distToTargetMiles = isValidCoordinates(propCoords[0], propCoords[1])
-            ? roundOneDecimal(haversineMiles(propCoords[0], propCoords[1], targetCoords[0], targetCoords[1]))
-            : 7.5;
+        boolean isWholeScotland = SearchFilterRequest.isWholeScotlandLabel(targetLabel);
+        boolean isGlasgowTarget = targetLabel.toLowerCase(Locale.ROOT).contains("glasgow");
+        double distToTargetMiles;
+        if (isWholeScotland) {
+            distToTargetMiles = 0.0;
+        } else {
+            double[] propCoords = resolveEffectivePropertyCoords(entity, nearestRail);
+            double[] targetCoords = (preResolvedTargetCoords != null && preResolvedTargetCoords.length >= 2
+                    && isValidCoordinates(preResolvedTargetCoords[0], preResolvedTargetCoords[1]))
+                ? preResolvedTargetCoords
+                : resolveCenterCoordinates(targetLabel);
+            distToTargetMiles = isValidCoordinates(propCoords[0], propCoords[1])
+                ? roundOneDecimal(haversineMiles(propCoords[0], propCoords[1], targetCoords[0], targetCoords[1]))
+                : 7.5;
+        }
 
         StationProfile st = nearestRail != null ? nearestRail : resolveStation(entity.getNearestStationName());
         double distToSt = entity.getDistanceToStationMiles() > 0 ? entity.getDistanceToStationMiles() : 1.0;
         int typicalTrainMins = st.typicalTrainToGlasgowCentralMins();
-        int doorMins = entity.getEstimatedDoorToCentralMins() > 0
-            ? entity.getEstimatedDoorToCentralMins()
-            : (typicalTrainMins > 0 ? typicalTrainMins + 10 : 45);
-        int inVehMins = typicalTrainMins > 0 ? typicalTrainMins : Math.max(5, doorMins - 10);
+        int doorMins;
+        int inVehMins;
+        String freqLabel;
+        if (isGlasgowTarget) {
+            doorMins = entity.getEstimatedDoorToCentralMins() > 0
+                ? entity.getEstimatedDoorToCentralMins()
+                : (typicalTrainMins > 0 ? typicalTrainMins + 10 : 45);
+            inVehMins = typicalTrainMins > 0 ? typicalTrainMins : Math.max(5, doorMins - 10);
+            int tph = st.trainsPerHourPeak();
+            freqLabel = tph > 0 ? (tph + " trains/hr peak") : "Rural rail";
+        } else {
+            doorMins = 0;
+            inVehMins = 0;
+            freqLabel = "Rural rail";
+        }
         int tph = st.trainsPerHourPeak();
-        String freqLabel = tph > 0 ? (tph + " trains/hr peak") : "Rural rail";
 
         return new TransitEvaluation(
             targetLabel,

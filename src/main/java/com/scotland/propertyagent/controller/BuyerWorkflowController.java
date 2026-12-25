@@ -25,6 +25,9 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
 
 /**
  * Dedicated REST controller for strictly private per-user Buyer Workflow state
@@ -40,6 +43,8 @@ public class BuyerWorkflowController {
     private final BuyerWorkflowService buyerWorkflowService;
     private final HomeReportAnalyzerService homeReportAnalyzerService;
     private final IndexedPropertyRepository repository;
+    private final Set<String> homeReportActiveUsers = ConcurrentHashMap.newKeySet();
+    private final Semaphore homeReportGlobalGate = new Semaphore(2);
 
     @Autowired
     public BuyerWorkflowController(
@@ -147,6 +152,15 @@ public class BuyerWorkflowController {
             @RequestParam("file") MultipartFile file,
             HttpServletRequest request) {
         String userId = RequestUserContext.fromRequest(request).userId();
+        if (!homeReportActiveUsers.add(userId)) {
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .body(Map.of("error", "A Home Report analysis is already running for your account. Please wait for it to finish."));
+        }
+        if (!homeReportGlobalGate.tryAcquire()) {
+            homeReportActiveUsers.remove(userId);
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .body(Map.of("error", "Home Report analyzer is busy right now. Please try again in a few seconds."));
+        }
         try {
             if (file == null || file.isEmpty()) {
                 return ResponseEntity.badRequest().body(Map.of("error", "Please select a Home Report PDF or text file."));
@@ -169,6 +183,9 @@ public class BuyerWorkflowController {
             log.warn("Home Report upload parse error for {}: {}", listingId, e.getMessage());
             return ResponseEntity.status(HttpStatus.UNPROCESSABLE_CONTENT)
                 .body(Map.of("error", "Could not parse the uploaded Home Report file. Check that it is a valid, unencrypted PDF or text report."));
+        } finally {
+            homeReportGlobalGate.release();
+            homeReportActiveUsers.remove(userId);
         }
     }
 
@@ -181,6 +198,15 @@ public class BuyerWorkflowController {
             @RequestBody HomeReportTextRequest req,
             HttpServletRequest request) {
         String userId = RequestUserContext.fromRequest(request).userId();
+        if (!homeReportActiveUsers.add(userId)) {
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .body(Map.of("error", "A Home Report analysis is already running for your account. Please wait for it to finish."));
+        }
+        if (!homeReportGlobalGate.tryAcquire()) {
+            homeReportActiveUsers.remove(userId);
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .body(Map.of("error", "Home Report analyzer is busy right now. Please try again in a few seconds."));
+        }
         try {
             if (req == null || req.rawText() == null || req.rawText().isBlank()) {
                 return ResponseEntity.badRequest().body(Map.of("error", "Paste Single Survey / Home Report text to analyze."));
@@ -206,6 +232,9 @@ public class BuyerWorkflowController {
             log.warn("Home Report text analysis error for {}: {}", listingId, e.getMessage());
             return ResponseEntity.status(HttpStatus.UNPROCESSABLE_CONTENT)
                 .body(Map.of("error", "Failed to analyze the submitted Home Report text."));
+        } finally {
+            homeReportGlobalGate.release();
+            homeReportActiveUsers.remove(userId);
         }
     }
 }

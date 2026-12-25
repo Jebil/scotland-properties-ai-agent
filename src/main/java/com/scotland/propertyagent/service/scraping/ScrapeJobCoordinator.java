@@ -23,6 +23,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -122,6 +123,7 @@ public class ScrapeJobCoordinator {
 
     private final Object queueLock = new Object();
     private final Object signalLock = new Object();
+    private final Set<Long> cancelledJobIds = ConcurrentHashMap.newKeySet();
     private final CopyOnWriteArrayList<Runnable> queueListeners = new CopyOnWriteArrayList<>();
 
     // In-memory fallbacks when instantiated without Spring Data JPA repositories
@@ -465,6 +467,7 @@ public class ScrapeJobCoordinator {
                 saveJobLocked(job);
                 wakeNeeded = true;
             } else if (ScrapeJobRequestEntity.STATUS_RUNNING.equals(job.getStatus())) {
+                cancelledJobIds.add(jobId);
                 job.setResultSummary("Cancellation requested by " + (actor.isAdmin() ? "admin" : "owner") + ".");
                 saveJobLocked(job);
                 cancelRunningWorker = true;
@@ -577,6 +580,18 @@ public class ScrapeJobCoordinator {
     }
 
     private void executeClaimedJob(ScrapeJobRequestEntity job) {
+        if (cancelledJobIds.remove(job.getJobId())) {
+            synchronized (queueLock) {
+                ScrapeJobRequestEntity fresh = findJobByIdLocked(job.getJobId());
+                if (fresh != null) {
+                    fresh.setStatus(ScrapeJobRequestEntity.STATUS_CANCELLED);
+                    fresh.setFinishedAt(Instant.now());
+                    fresh.setResultSummary("Cancelled before scraper worker started.");
+                    saveJobLocked(fresh);
+                }
+            }
+            return;
+        }
         List<String> types = fromJsonList(job.getPropertyTypesJson());
         RightmoveScraperService.ScrapeJobStatus status;
         if (scraperService == null) {
@@ -592,8 +607,11 @@ public class ScrapeJobCoordinator {
             );
         }
 
+        boolean wasCancelledDuringClaim = cancelledJobIds.remove(job.getJobId());
         Instant finishedAt = Instant.now();
-        String finalState = (status != null && status.state() != null) ? status.state().toUpperCase(Locale.ROOT) : "COMPLETED";
+        String finalState = wasCancelledDuringClaim
+            ? "CANCELLED"
+            : ((status != null && status.state() != null) ? status.state().toUpperCase(Locale.ROOT) : "COMPLETED");
         int newlyIndexed = status != null ? Math.max(0, status.newlyIndexedCount()) : 0;
         String summary = status != null ? truncate(status.statusMessage(), 490) : "Completed";
 
@@ -608,7 +626,21 @@ public class ScrapeJobCoordinator {
                 fresh.setNewlyIndexedCount(newlyIndexed);
                 fresh.setResultSummary(summary);
                 saveJobLocked(fresh);
-            } else if ("FAILED".equals(finalState) || (status != null && !status.accepted())) {
+            } else if (status != null && !status.accepted()) {
+                // Another job (e.g. maintenance/admin task) grabbed the lock between claim and start:
+                // revert to QUEUED so it retries cleanly instead of permanently failing.
+                fresh.setStatus(ScrapeJobRequestEntity.STATUS_QUEUED);
+                fresh.setStartedAt(null);
+                fresh.setErrorMessage(null);
+                saveJobLocked(fresh);
+                try {
+                    synchronized (signalLock) {
+                        signalLock.wait(250L);
+                    }
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+            } else if ("FAILED".equals(finalState)) {
                 fresh.setStatus(ScrapeJobRequestEntity.STATUS_FAILED);
                 fresh.setFinishedAt(finishedAt);
                 fresh.setNewlyIndexedCount(newlyIndexed);

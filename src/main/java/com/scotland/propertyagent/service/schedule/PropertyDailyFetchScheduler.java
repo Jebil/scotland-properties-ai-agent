@@ -1,6 +1,8 @@
 package com.scotland.propertyagent.service.schedule;
 
+import com.scotland.propertyagent.entity.ScrapeJobRequestEntity;
 import com.scotland.propertyagent.entity.UserScrapeScheduleEntity;
+import com.scotland.propertyagent.repository.ScrapeJobRequestRepository;
 import com.scotland.propertyagent.security.CurrentUser;
 import com.scotland.propertyagent.service.app.StationCommuteService;
 import com.scotland.propertyagent.service.scraping.RightmoveScraperService;
@@ -11,11 +13,14 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -34,10 +39,12 @@ import java.util.concurrent.atomic.AtomicReference;
 public class PropertyDailyFetchScheduler {
 
     private static final int MAX_DEFERRED_RETRIES = 2;
+    private static final ZoneId UK_ZONE = ZoneId.of("Europe/London");
 
     private final RightmoveScraperService scraperService;
     private final DailyFetchScheduleProperties properties;
     private final Object outcomeLock = new Object();
+    private final Object dailyTriggerLock = new Object();
     private final AtomicBoolean awaitingJobOutcome = new AtomicBoolean(false);
     private final AtomicInteger deferredRetryCount = new AtomicInteger(0);
     private final AtomicReference<ScheduledFuture<?>> pendingRetryFuture = new AtomicReference<>();
@@ -56,7 +63,9 @@ public class PropertyDailyFetchScheduler {
     private volatile DailyScheduleConsolidator dailyScheduleConsolidator;
     private volatile UserScrapeScheduleService userScrapeScheduleService;
     private volatile ScrapeJobCoordinator scrapeJobCoordinator;
+    private volatile ScrapeJobRequestRepository scrapeJobRequestRepository;
     private volatile StationCommuteService stationCommuteService;
+    private volatile Clock clock = Clock.system(UK_ZONE);
 
     @Autowired(required = false)
     public void setDailyScheduleConsolidator(DailyScheduleConsolidator dailyScheduleConsolidator) {
@@ -71,6 +80,15 @@ public class PropertyDailyFetchScheduler {
     @Autowired(required = false)
     public void setScrapeJobCoordinator(ScrapeJobCoordinator scrapeJobCoordinator) {
         this.scrapeJobCoordinator = scrapeJobCoordinator;
+    }
+
+    @Autowired(required = false)
+    public void setScrapeJobRequestRepository(ScrapeJobRequestRepository scrapeJobRequestRepository) {
+        this.scrapeJobRequestRepository = scrapeJobRequestRepository;
+    }
+
+    public void setClock(Clock clock) {
+        this.clock = clock != null ? clock : Clock.system(UK_ZONE);
     }
 
     @Autowired(required = false)
@@ -115,19 +133,64 @@ public class PropertyDailyFetchScheduler {
      */
     @Scheduled(cron = "${property-agent.schedule.cron:0 0 4 * * *}", zone = "Europe/London")
     public void runDailyPropertyFetch() {
-        if (!properties.isEnabled()) {
-            log.info("Daily property fetch scheduler is disabled (property-agent.schedule.enabled=false). Skipping.");
-            return;
+        synchronized (dailyTriggerLock) {
+            if (!properties.isEnabled()) {
+                log.info("Daily property fetch scheduler is disabled (property-agent.schedule.enabled=false). Skipping.");
+                return;
+            }
+            executeFetch("SCHEDULED");
         }
-        executeFetch("SCHEDULED");
     }
 
     /**
      * Allows manual or programmatic triggering of the daily fetch job.
      */
     public RightmoveScraperService.ScrapeJobStatus triggerManualFetch() {
-        log.info("Manual trigger requested for daily property fetch job.");
-        return executeFetch("MANUAL_TRIGGER");
+        return triggerManualFetch(true);
+    }
+
+    /**
+     * Allows manual triggering of the daily fetch job. When {@code force} is false,
+     * rejects duplicate triggers if today's scheduled run is already queued, running, or completed.
+     */
+    public RightmoveScraperService.ScrapeJobStatus triggerManualFetch(boolean force) {
+        synchronized (dailyTriggerLock) {
+            if (!force) {
+                DailyRunStatus status = getDailyRunStatus();
+                if (status.ranToday()) {
+                    String msg = "Today's " + status.scheduledTimeUk() + " UK daily scrape has already run (status: "
+                        + status.lastDailyJobStatus() + "). Pass force=true to run again.";
+                    log.info("[MANUAL_TRIGGER] Skipping duplicate daily scrape: {}", msg);
+                    RightmoveScraperService.ScrapeJobStatus current = scraperService != null ? scraperService.getScrapeJobStatus() : null;
+                    if (current != null) {
+                        return new RightmoveScraperService.ScrapeJobStatus(
+                            current.running(), false, current.jobType(), current.state(),
+                            current.targetCenter(), current.targetRadiusMiles(),
+                            current.currentCorridor(), current.corridorsCompleted(), current.corridorsTotal(),
+                            current.currentPage(), current.currentCorridorMaxPages(), current.totalPagesFetched(),
+                            current.currentListingId(), current.currentListingAddress(), current.currentStep(),
+                            current.currentImageIndex(), current.currentImageTotal(),
+                            current.newlyIndexedCount(), current.skippedExistingCount(),
+                            current.priceChangesDetectedCount(), current.failedItemCount(),
+                            current.totalIndexedCount(), current.startedAt(), current.finishedAt(),
+                            current.elapsedSeconds(), msg,
+                            current.lastScrapedCenter(), current.lastScrapedRadiusMiles(),
+                            current.lastScrapedMaxPrice(), current.lastScrapedMinBedrooms(),
+                            current.lastScrapedPropertyTypes()
+                        );
+                    }
+                    return new RightmoveScraperService.ScrapeJobStatus(
+                        false, false, "SCRAPE_AND_INDEX", status.lastDailyJobStatus(),
+                        properties.getCenterLocation(), properties.getRadiusMiles(),
+                        "", 0, 0, 0, 0, 0, "", "", "",
+                        0, 0, 0, 0, 0, 0, 0L, "", "", 0L, msg,
+                        "", 0.0, 0, 0, List.of()
+                    );
+                }
+            }
+            log.info("Manual trigger requested for daily property fetch job (force={}).", force);
+            return executeFetch("MANUAL_TRIGGER");
+        }
     }
 
     private RightmoveScraperService.ScrapeJobStatus executeFetch(String triggerSource) {
@@ -136,7 +199,7 @@ public class PropertyDailyFetchScheduler {
             staleRetry.cancel(false);
         }
 
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         this.lastRunTime = now;
         String center = properties.getCenterLocation();
         double radius = properties.getRadiusMiles();
@@ -272,7 +335,7 @@ public class PropertyDailyFetchScheduler {
                 );
             }
             if (userScrapeScheduleService != null && !triggeredUserIds.isEmpty()) {
-                userScrapeScheduleService.markTriggeredToday(triggeredUserIds, LocalDate.now(ZoneId.of("Europe/London")));
+                userScrapeScheduleService.markTriggeredToday(triggeredUserIds, clock.instant().atZone(UK_ZONE).toLocalDate());
             }
             this.deferredRetryCount.set(0);
             this.lastStatus = String.format("Enqueued %d consolidated daily sweep(s) (%s) at %s",
@@ -404,7 +467,147 @@ public class PropertyDailyFetchScheduler {
         String lastStatus
     ) {}
 
+    public record DailyRunStatus(
+        boolean ranToday,
+        boolean inProgressToday,
+        boolean missedToday,
+        String todayUkDate,
+        String scheduledTimeUk,
+        String lastDailyJobStatus,
+        Instant effectiveLastRunTime
+    ) {}
+
+    public DailyRunStatus getDailyRunStatus() {
+        Instant now = clock.instant();
+        LocalDate todayUk = now.atZone(UK_ZONE).toLocalDate();
+        int[] hm = parseScheduledHourMinute(properties.getCron());
+        int hour = hm[0];
+        int minute = hm[1];
+        String scheduledTimeUk = String.format(Locale.ROOT, "%02d:%02d", hour, minute);
+        Instant scheduledAtToday = todayUk.atTime(hour, minute).atZone(UK_ZONE).toInstant();
+
+        Instant startOfTodayUk = todayUk.atStartOfDay(UK_ZONE).toInstant();
+        List<ScrapeJobRequestEntity> todayDbJobs = List.of();
+        ScrapeJobRequestEntity latestDbJob = null;
+        if (scrapeJobRequestRepository != null) {
+            try {
+                List<ScrapeJobRequestEntity> rows = scrapeJobRequestRepository
+                    .findBySourceAndCreatedAtGreaterThanEqualOrderByCreatedAtDescJobIdDesc(
+                        ScrapeJobRequestEntity.SOURCE_DAILY_SCHEDULE, startOfTodayUk);
+                if (rows != null && !rows.isEmpty()) {
+                    todayDbJobs = rows;
+                    latestDbJob = rows.get(0);
+                } else {
+                    Optional<ScrapeJobRequestEntity> opt = scrapeJobRequestRepository
+                        .findFirstBySourceOrderByCreatedAtDescJobIdDesc(ScrapeJobRequestEntity.SOURCE_DAILY_SCHEDULE);
+                    if (opt != null && opt.isPresent()) {
+                        latestDbJob = opt.get();
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("Could not query DAILY_SCHEDULE jobs: {}", e.getMessage());
+            }
+        }
+
+        boolean memRanToday = false;
+        Instant memLast = this.lastRunTime;
+        String memStatus = this.lastStatus != null ? this.lastStatus : "";
+        boolean memFailedOrRejected = memStatus.startsWith("Job skipped/rejected")
+            || memStatus.startsWith("Job failed to launch")
+            || memStatus.startsWith("FAILED")
+            || memStatus.startsWith("CANCELLED");
+        if (memLast != null && !memFailedOrRejected
+                && memLast.atZone(UK_ZONE).toLocalDate().equals(todayUk)) {
+            memRanToday = true;
+        }
+
+        boolean anyUserScheduleTriggeredToday = false;
+        if (userScrapeScheduleService != null) {
+            try {
+                for (UserScrapeScheduleEntity row : userScrapeScheduleService.listEnabledSchedules()) {
+                    if (todayUk.equals(row.getLastTriggeredOn())) {
+                        anyUserScheduleTriggeredToday = true;
+                        break;
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("Could not inspect user schedule lastTriggeredOn: {}", e.getMessage());
+            }
+        }
+
+        boolean ranToday;
+        boolean inProgressToday;
+        String lastDailyJobStatus;
+        if (!todayDbJobs.isEmpty()) {
+            boolean anyInProgress = false;
+            boolean anyCompleted = false;
+            for (ScrapeJobRequestEntity j : todayDbJobs) {
+                String st = j.getStatus() != null ? j.getStatus().toUpperCase(Locale.ROOT) : "UNKNOWN";
+                if (ScrapeJobRequestEntity.STATUS_QUEUED.equals(st) || ScrapeJobRequestEntity.STATUS_RUNNING.equals(st)) {
+                    anyInProgress = true;
+                } else if (ScrapeJobRequestEntity.STATUS_COMPLETED.equals(st)) {
+                    anyCompleted = true;
+                }
+            }
+            inProgressToday = anyInProgress;
+            ranToday = anyInProgress || anyCompleted;
+            lastDailyJobStatus = anyInProgress
+                ? ScrapeJobRequestEntity.STATUS_RUNNING
+                : (anyCompleted
+                    ? ScrapeJobRequestEntity.STATUS_COMPLETED
+                    : (todayDbJobs.get(0).getStatus() != null ? todayDbJobs.get(0).getStatus().toUpperCase(Locale.ROOT) : "UNKNOWN"));
+        } else if (memRanToday || anyUserScheduleTriggeredToday) {
+            ranToday = true;
+            inProgressToday = false;
+            lastDailyJobStatus = "TRIGGERED";
+        } else {
+            ranToday = false;
+            inProgressToday = false;
+            lastDailyJobStatus = "NOT_RUN";
+        }
+
+        boolean missedToday = properties.isEnabled() && !now.isBefore(scheduledAtToday) && !ranToday;
+
+        Instant dbLastTime = latestDbJob != null ? latestDbJob.getCreatedAt() : null;
+        Instant effectiveLastRunTime = memLast;
+        if (dbLastTime != null && (effectiveLastRunTime == null || dbLastTime.isAfter(effectiveLastRunTime))) {
+            effectiveLastRunTime = dbLastTime;
+        }
+
+        return new DailyRunStatus(
+            ranToday,
+            inProgressToday,
+            missedToday,
+            todayUk.toString(),
+            scheduledTimeUk,
+            lastDailyJobStatus,
+            effectiveLastRunTime
+        );
+    }
+
+    private static int[] parseScheduledHourMinute(String cron) {
+        if (cron != null && !cron.isBlank()) {
+            String[] parts = cron.trim().split("\\s+");
+            if (parts.length >= 3) {
+                try {
+                    int minute = Integer.parseInt(parts[1]);
+                    int hour = Integer.parseInt(parts[2]);
+                    if (hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59) {
+                        return new int[]{hour, minute};
+                    }
+                } catch (NumberFormatException ignored) {
+                    // Fall back to default 04:00 for complex cron expressions
+                }
+            }
+        }
+        return new int[]{4, 0};
+    }
+
     public ScheduleInfo getScheduleInfo() {
+        Instant effectiveLast = this.lastRunTime;
+        if (effectiveLast == null) {
+            effectiveLast = getDailyRunStatus().effectiveLastRunTime();
+        }
         return new ScheduleInfo(
             properties.isEnabled(),
             properties.getCron(),
@@ -414,7 +617,7 @@ public class PropertyDailyFetchScheduler {
             properties.getMaxPrice(),
             properties.getMinBedrooms(),
             properties.getPropertyTypes(),
-            lastRunTime,
+            effectiveLast,
             lastStatus
         );
     }

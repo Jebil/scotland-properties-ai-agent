@@ -2,7 +2,7 @@
  * Typed HTTP client helpers for /api/properties & /api/chat endpoints (REF-06 & Phase 3).
  */
 window.PropertyAgentApi = (function () {
-    async function fetchJson(url, options) {
+    async function rawFetch(url, options) {
         const res = await fetch(url, options);
         if (res.redirected && res.url && res.url.indexOf('cloudflareaccess.com') !== -1) {
             try {
@@ -10,13 +10,22 @@ window.PropertyAgentApi = (function () {
             } catch (e) {}
             throw new Error('Cloudflare Access session expired. Reloading...');
         }
+        if (res.status === 401) {
+            try {
+                const cloned = res.clone();
+                const errData = await cloned.json().catch(function () { return null; });
+                if (errData && errData.loginRequired === false) {
+                    window.dispatchEvent(new CustomEvent('cf-access-expired'));
+                }
+            } catch (e) {}
+        }
+        return res;
+    }
+
+    async function fetchJson(url, options) {
+        const res = await rawFetch(url, options);
         if (!res.ok) {
             const errData = await res.json().catch(function () { return {}; });
-            if (res.status === 401 && errData && errData.loginRequired === false) {
-                try {
-                    window.dispatchEvent(new CustomEvent('cf-access-expired'));
-                } catch (e) {}
-            }
             const msg = errData.message || errData.status || errData.error || ('HTTP ' + res.status);
             const err = new Error(msg);
             err.status = res.status;
@@ -167,7 +176,7 @@ window.PropertyAgentApi = (function () {
             return fetchJson('/api/properties/embedding-stats');
         },
         triggerEmbedAll: async function () {
-            const res = await fetch('/api/properties/embed-all', { method: 'POST' });
+            const res = await rawFetch('/api/properties/embed-all', { method: 'POST' });
             const data = await res.json().catch(function () { return {}; });
             return { ok: res.ok, status: res.status, data: data };
         },
@@ -206,7 +215,7 @@ window.PropertyAgentApi = (function () {
         },
         triggerScrape: async function (filters, force) {
             const url = '/api/properties/scrape' + (force ? '?force=true' : '');
-            const res = await fetch(url, {
+            const res = await rawFetch(url, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(filters)
@@ -236,7 +245,7 @@ window.PropertyAgentApi = (function () {
         },
         reanalyzeLlm: async function (onlyFailed) {
             const url = '/api/properties/reanalyze-llm?limit=0&onlyFailed=' + (onlyFailed ? 'true' : 'false');
-            const res = await fetch(url, { method: 'POST' });
+            const res = await rawFetch(url, { method: 'POST' });
             const data = await res.json().catch(function () { return {}; });
             if (!res.ok && res.status !== 409) {
                 throw new Error(data.message || data.status || data.error || ('HTTP ' + res.status));
@@ -244,7 +253,7 @@ window.PropertyAgentApi = (function () {
             return data;
         },
         clearDatabase: async function () {
-            const res = await fetch('/api/properties/clear?confirm=true', { method: 'DELETE' });
+            const res = await rawFetch('/api/properties/clear?confirm=true', { method: 'DELETE' });
             const data = await res.json().catch(function () { return {}; });
             return { ok: res.ok, status: res.status, data: data };
         },
@@ -256,7 +265,7 @@ window.PropertyAgentApi = (function () {
         },
         resumeScrapeQueue: async function (includeFailed) {
             const url = '/api/properties/scrape/resume?includeFailed=' + (includeFailed ? 'true' : 'false');
-            const res = await fetch(url, { method: 'POST' });
+            const res = await rawFetch(url, { method: 'POST' });
             const data = await res.json().catch(function () { return {}; });
             if (!res.ok && res.status !== 409) {
                 throw new Error(data.message || data.status || data.error || ('HTTP ' + res.status));
@@ -264,15 +273,19 @@ window.PropertyAgentApi = (function () {
             return data;
         },
         reconcileMetadata: async function () {
-            const res = await fetch('/api/properties/reconcile-metadata', { method: 'POST' });
+            const res = await rawFetch('/api/properties/reconcile-metadata', { method: 'POST' });
             const data = await res.json().catch(function () { return {}; });
             if (!res.ok) {
                 throw new Error(data.message || data.status || data.error || ('HTTP ' + res.status));
             }
             return data;
         },
-        triggerDailyScheduleNow: async function () {
-            const res = await fetch('/api/properties/scrape/schedule/trigger', { method: 'POST' });
+        getDailyScheduleStatus: function () {
+            return fetchJson('/api/properties/scrape/schedule');
+        },
+        triggerDailyScheduleNow: async function (force) {
+            const url = '/api/properties/scrape/schedule/trigger' + (force ? '?force=true' : '');
+            const res = await rawFetch(url, { method: 'POST' });
             const data = await res.json().catch(function () { return {}; });
             if (!res.ok && res.status !== 409) {
                 throw new Error(data.message || data.status || data.error || ('HTTP ' + res.status));
@@ -283,7 +296,7 @@ window.PropertyAgentApi = (function () {
             return fetchJson('/api/admin/rail-schedule/status');
         },
         syncAdminRailSchedule: async function (payload) {
-            const res = await fetch('/api/admin/rail-schedule/sync', {
+            const res = await rawFetch('/api/admin/rail-schedule/sync', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)
@@ -296,7 +309,7 @@ window.PropertyAgentApi = (function () {
             return data;
         },
         recompileAdminRailSchedule: async function (refreshPropertyCommutes) {
-            const res = await fetch('/api/admin/rail-schedule/recompile', {
+            const res = await rawFetch('/api/admin/rail-schedule/recompile', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ refreshPropertyCommutes: Boolean(refreshPropertyCommutes) })
@@ -324,7 +337,7 @@ window.PropertyAgentApi = (function () {
             let donePayload = null;
             let streamStarted = false;
 
-            const res = await fetch('/api/chat/stream', {
+            const res = await rawFetch('/api/chat/stream', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',

@@ -424,6 +424,7 @@ public class RightmoveScraperService {
             ScrapeJobStatus initialSnapshot = stateTracker.beginReanalyzeJob(planned, onlyFailed);
 
             Thread.ofVirtual().name("bg-property-reanalyzer").start(() -> {
+                boolean finished = false;
                 try {
                     Map<String, Object> res = reanalyzeIndexedPropertiesWithLlm(maxCount, onlyFailed);
                     String summaryMsg = String.format(Locale.ROOT,
@@ -434,9 +435,15 @@ public class RightmoveScraperService {
                     } else {
                         stateTracker.completeJob("Completed local LLM Vision re-scan", summaryMsg);
                     }
+                    finished = true;
                 } catch (Throwable t) {
                     log.error("Background LLM re-scan failed: {}", t.getMessage(), t);
                     stateTracker.failJob("Background LLM re-scan encountered an error: ", t.getMessage());
+                    finished = true;
+                } finally {
+                    if (!finished) {
+                        stateTracker.releaseJobLock();
+                    }
                 }
             });
             handedOffToWorker = true;
@@ -684,10 +691,11 @@ public class RightmoveScraperService {
             ScrapeJobStatus initialSnapshot = stateTracker.beginScrapeJob(resolvedCenter, resolvedRadius, "queue-resume", desc);
 
             Thread.ofVirtual().name("bg-queue-resumer").start(() -> {
-                PropertyIngestionPipeline.ScrapePipeline pipeline = ingestionPipeline.openScrapePipeline(
-                    resolvedCenter, resolvedRadius, existingSnapshots, Set.of()
-                );
+                boolean finished = false;
                 try {
+                    PropertyIngestionPipeline.ScrapePipeline pipeline = ingestionPipeline.openScrapePipeline(
+                        resolvedCenter, resolvedRadius, existingSnapshots, Set.of()
+                    );
                     int indexed;
                     try {
                         indexed = executePhase2Queue(pipeline, workList);
@@ -709,9 +717,15 @@ public class RightmoveScraperService {
                     } else {
                         stateTracker.completeJob("Completed queued property processing", msg);
                     }
+                    finished = true;
                 } catch (Throwable t) {
                     log.error("Background queue resume failed: {}", t.getMessage(), t);
                     stateTracker.failJob("Background queue resume encountered an error: ", t.getMessage());
+                    finished = true;
+                } finally {
+                    if (!finished) {
+                        stateTracker.releaseJobLock();
+                    }
                 }
             });
             handedOffToWorker = true;

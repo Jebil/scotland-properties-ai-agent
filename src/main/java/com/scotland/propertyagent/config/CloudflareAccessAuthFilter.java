@@ -138,7 +138,12 @@ public class CloudflareAccessAuthFilter extends OncePerRequestFilter {
     private static boolean isDirectLoopback(HttpServletRequest request) {
         String cfIp = request.getHeader("CF-Connecting-IP");
         String xff = request.getHeader("X-Forwarded-For");
-        if ((cfIp != null && !cfIp.isBlank()) || (xff != null && !xff.isBlank())) {
+        String xRealIp = request.getHeader("X-Real-IP");
+        String forwarded = request.getHeader("Forwarded");
+        if ((cfIp != null && !cfIp.isBlank())
+                || (xff != null && !xff.isBlank())
+                || (xRealIp != null && !xRealIp.isBlank())
+                || (forwarded != null && !forwarded.isBlank())) {
             return false;
         }
         String remoteAddr = request.getRemoteAddr();
@@ -176,6 +181,7 @@ public class CloudflareAccessAuthFilter extends OncePerRequestFilter {
                 || "/sw.js".equals(path)
                 || "/favicon.ico".equals(path)
                 || "/robots.txt".equals(path)
+                || "/actuator/health".equals(path)
                 || "/api/auth/status".equals(path)
                 || "/api/auth/login".equals(path)
                 || "/api/auth/logout".equals(path)) {

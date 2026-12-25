@@ -34,4 +34,12 @@ public interface UserPropertyCommentRepository extends JpaRepository<UserPropert
         @Param("userId") String userId,
         @Param("listingIds") Collection<String> listingIds
     );
+
+    @Query("""
+        SELECT c.listingId AS listingId, COUNT(c) AS commentCount
+        FROM UserPropertyCommentEntity c
+        WHERE c.userId = :userId
+        GROUP BY c.listingId
+        """)
+    List<CommentCountProjection> countByUserId(@Param("userId") String userId);
 }

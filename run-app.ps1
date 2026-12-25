@@ -19,7 +19,19 @@ if (-not (Test-Path (Join-Path $AppDir "pom.xml"))) {
     $AppDir = "C:\Dev\scotland-properties-ai-agent"
 }
 
-$CommonLauncher = "C:\Dev\app-platform\infra\launcher-common.ps1"
+$PlatformDir = $null
+if (-not [string]::IsNullOrWhiteSpace($env:APP_PLATFORM_DIR) -and (Test-Path $env:APP_PLATFORM_DIR)) {
+    $PlatformDir = $env:APP_PLATFORM_DIR
+} else {
+    $SiblingPlatform = Join-Path (Split-Path -Parent $AppDir) "app-platform"
+    if (Test-Path $SiblingPlatform) {
+        $PlatformDir = $SiblingPlatform
+    } else {
+        $PlatformDir = "C:\Dev\app-platform"
+    }
+}
+
+$CommonLauncher = Join-Path $PlatformDir "infra\launcher-common.ps1"
 if (-not (Test-Path $CommonLauncher)) {
     Write-Host "[X] Missing shared launcher at $CommonLauncher" -ForegroundColor Red
     Read-Host "Press Enter to exit..."
@@ -60,7 +72,7 @@ $PublicTunnelUrl = ""
 
 if ($PublicTunnel) {
     $PropsPath = Join-Path $AppDir "cloudflare-tunnel.local.properties"
-    $SharedTunnelPropsPath = "C:\Dev\app-platform\infra\cloudflare-tunnel.local.properties"
+    $SharedTunnelPropsPath = Join-Path $PlatformDir "infra\cloudflare-tunnel.local.properties"
     $SharedTunnelProps = Read-TunnelPropertiesFile -Path $SharedTunnelPropsPath
     $TunnelProps = Read-TunnelPropertiesFile -Path $PropsPath
 
@@ -132,9 +144,20 @@ if ($PublicTunnel) {
             Write-Host "[!] WARNING: cf.access.admin-emails is empty - all Google logins will get standard USER role." -ForegroundColor Yellow
         }
         Write-Host "[+] Cloudflare Zero Trust Access enabled (CF_ACCESS_TEAM_DOMAIN=$($env:CF_ACCESS_TEAM_DOMAIN))" -ForegroundColor Cyan
-    } elseif ([string]::IsNullOrWhiteSpace($env:LOCAL_ADMIN_PASSWORD) -and [string]::IsNullOrWhiteSpace($env:PLATFORM_ADMIN_PASSCODE)) {
-        Write-Host "[!] SECURITY WARNING: Using default passcode '2026' on a public tunnel!" -ForegroundColor Yellow
-        Write-Host "    Set local.admin.password in cloudflare-tunnel.local.properties or `$env:LOCAL_ADMIN_PASSWORD" -ForegroundColor Yellow
+    } else {
+        $effectivePass = if (-not [string]::IsNullOrWhiteSpace($env:LOCAL_ADMIN_PASSWORD)) {
+            $env:LOCAL_ADMIN_PASSWORD.Trim()
+        } elseif (-not [string]::IsNullOrWhiteSpace($env:PLATFORM_ADMIN_PASSCODE)) {
+            $env:PLATFORM_ADMIN_PASSCODE.Trim()
+        } else {
+            ""
+        }
+        if ([string]::IsNullOrWhiteSpace($effectivePass) -or $effectivePass -eq "2026") {
+            Write-Host "[X] Refusing to start public tunnel with empty or default passcode '2026'!" -ForegroundColor Red
+            Write-Host "    Set a strong local.admin.password in cloudflare-tunnel.local.properties or `$env:LOCAL_ADMIN_PASSWORD," -ForegroundColor Red
+            Write-Host "    or enable Cloudflare Zero Trust Access (cf.access.enabled=true)." -ForegroundColor Red
+            exit 1
+        }
     }
 
     $TunnelScript = Join-Path $AppDir "start-cloudflare-tunnel.ps1"
@@ -157,11 +180,13 @@ if ($PublicTunnel) {
     }
 }
 
-$Passcode = if ($env:LOCAL_ADMIN_PASSWORD) { $env:LOCAL_ADMIN_PASSWORD } elseif ($env:PLATFORM_ADMIN_PASSCODE) { $env:PLATFORM_ADMIN_PASSCODE } else { "2026" }
+$HasCustomPasscode = -not [string]::IsNullOrWhiteSpace($env:LOCAL_ADMIN_PASSWORD) -or -not [string]::IsNullOrWhiteSpace($env:PLATFORM_ADMIN_PASSCODE)
 $EffectivePasscodeHint = if ($env:CF_ACCESS_ENABLED -eq "true") {
     "Cloudflare Zero Trust Access (Google / Email OTP)"
+} elseif ($HasCustomPasscode) {
+    "Configured via local.admin.password / env var"
 } else {
-    "$Passcode (override with LOCAL_ADMIN_PASSWORD or PLATFORM_ADMIN_PASSCODE)"
+    "Default local dev passcode '2026' (override with LOCAL_ADMIN_PASSWORD)"
 }
 
 Invoke-PlatformAppLauncher `

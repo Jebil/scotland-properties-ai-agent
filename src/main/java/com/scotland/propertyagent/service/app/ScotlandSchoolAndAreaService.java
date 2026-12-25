@@ -29,13 +29,31 @@ import java.util.regex.Pattern;
 public class ScotlandSchoolAndAreaService {
 
     private static final String DATASET_RESOURCE = "/data/scotland-schools-and-areas.json";
+    private static final String SCOTTISH_AREA_REGEX = "(?:EH|AB|DD|DG|FK|HS|IV|KA|KW|KY|ML|PA|PH|TD|ZE|G)";
     private static final Pattern POSTCODE_SECTOR_PATTERN = Pattern.compile(
-        "\\b((?:G|ML|PA|KA|FK)\\d{1,2})(?:\\s*(\\d)[A-Z]{2}|\\s+(\\d)[A-Z]{0,2})\\b"
+        "\\b(" + SCOTTISH_AREA_REGEX + "\\d{1,2})(?:\\s*(\\d)[A-Z]{2}|\\s+(\\d)[A-Z]{0,2})\\b"
     );
     private static final Pattern FULL_POSTCODE_OUTWARD_PATTERN = Pattern.compile(
-        "\\b((?:G|ML|PA|KA|FK)\\d{1,2})\\s*\\d[A-Z]{2}\\b"
+        "\\b(" + SCOTTISH_AREA_REGEX + "\\d{1,2})\\s*\\d[A-Z]{2}\\b"
     );
-    private static final Pattern POSTCODE_DISTRICT_PATTERN = Pattern.compile("\\b((?:G|ML|PA|KA|FK)\\d{1,2})[A-Z]?\\b");
+    private static final Pattern POSTCODE_DISTRICT_PATTERN = Pattern.compile("\\b(" + SCOTTISH_AREA_REGEX + "\\d{1,2})[A-Z]?\\b");
+    private static final Map<String, String> POSTCODE_AREA_TO_COUNCIL = Map.ofEntries(
+        Map.entry("EH", "Edinburgh & Lothians"),
+        Map.entry("AB", "Aberdeen & Aberdeenshire"),
+        Map.entry("DD", "Dundee & Angus"),
+        Map.entry("DG", "Dumfries & Galloway"),
+        Map.entry("FK", "Stirling & Forth Valley"),
+        Map.entry("HS", "Outer Hebrides"),
+        Map.entry("IV", "Highland (Inverness)"),
+        Map.entry("KA", "Ayrshire"),
+        Map.entry("KW", "Caithness & Orkney"),
+        Map.entry("KY", "Fife"),
+        Map.entry("ML", "Lanarkshire"),
+        Map.entry("PA", "Renfrewshire & Argyll"),
+        Map.entry("PH", "Perth & Kinross"),
+        Map.entry("TD", "Scottish Borders"),
+        Map.entry("ZE", "Shetland")
+    );
     private static final Pattern FLAT_PREFIX_BEFORE_DISTRICT = Pattern.compile("(?i)(?:flat|apt|apartment|unit|floor|plot|block|room|suite)\\s+$");
     private static final double GEOGRAPHIC_FALLBACK_MAX_MILES = 2.5;
 
@@ -260,6 +278,24 @@ public class ScotlandSchoolAndAreaService {
             );
         }
 
+        if (postcodeDistrict != null) {
+            String areaCode = postcodeDistrict.replaceAll("\\d+$", "");
+            String regionLabel = POSTCODE_AREA_TO_COUNCIL.get(areaCode);
+            if (regionLabel != null) {
+                return new SchoolAndAreaProfile(
+                    regionLabel,
+                    regionLabel,
+                    "Local Authority Catchment Secondary",
+                    "Local Denominational Secondary",
+                    "SOLID",
+                    50,
+                    6,
+                    "Band D-F",
+                    5
+                );
+            }
+        }
+
         return defaultProfile();
     }
 
@@ -342,15 +378,15 @@ public class ScotlandSchoolAndAreaService {
 
     public static SchoolAndAreaProfile defaultProfile() {
         return new SchoolAndAreaProfile(
-            "Greater Glasgow Commuter Belt",
-            "Strathclyde",
+            "Scotland",
+            "Scotland",
             "Local Authority Catchment Secondary",
             "Local Denominational Secondary",
             "SOLID",
             50,
             6,
             "Band D-F",
-            8
+            5
         );
     }
 
