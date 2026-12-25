@@ -33,6 +33,7 @@ import java.util.regex.Pattern;
 @Service
 public class PropertyScoringEngine {
 
+    public static final int MAX_RANK_CARD_IMAGES = 3;
 
     private enum MatchOutcome { FULL_MATCH, PARTIAL_MATCH, NO_MATCH }
     private record RuleEvaluation(MatchOutcome outcome, String explanation) {}
@@ -376,12 +377,15 @@ public class PropertyScoringEngine {
             ? generateRuralVerdict(entity.getPropertyType(), metadata, resolvedAcres, resolvedLandCat, resolvedSettingPrivacy, resolvedGated, transit, schoolAndArea, costBreakdown, overallScore, activeCriteriaCount, criteriaMatchedCount, criteriaCompromisedCount, missedMustHaveCount, isWholeScotland)
             : generateVerdict(entity.getPropertyType(), metadata, transit, secondSummary, schoolAndArea, costBreakdown, overallScore, activeCriteriaCount, criteriaMatchedCount, criteriaCompromisedCount, missedMustHaveCount);
 
-        List<String> allImageUrls = parseStringListCached(entity.getListingId(), "img", entity.getAllImagesJson(), entity.getThumbnailUrl());
+        List<String> fullImageUrls = parseStringListCached(entity.getListingId(), "img", entity.getAllImagesJson(), entity.getThumbnailUrl());
+        List<String> cardImageUrls = fullImageUrls.size() > MAX_RANK_CARD_IMAGES
+            ? List.copyOf(fullImageUrls.subList(0, MAX_RANK_CARD_IMAGES))
+            : fullImageUrls;
         List<String> allFloorplanUrls = parseStringListCached(entity.getListingId(), "fp", entity.getAllFloorplansJson(), entity.getFloorplanUrl());
         int downloadedCount = entity.getDownloadedImageCount();
         String cardThumbnailUrl = (entity.getThumbnailUrl() != null && !entity.getThumbnailUrl().isBlank())
             ? entity.getThumbnailUrl()
-            : (allImageUrls.isEmpty() ? "" : allImageUrls.get(0));
+            : (fullImageUrls.isEmpty() ? "" : fullImageUrls.get(0));
 
         return new RankedPropertyResponse(
             entity.getListingId(),
@@ -396,7 +400,7 @@ public class PropertyScoringEngine {
             entity.getRightmoveUrl(),
             cardThumbnailUrl,
             allFloorplanUrls.isEmpty() ? entity.getFloorplanUrl() : allFloorplanUrls.get(0),
-            allImageUrls,
+            cardImageUrls,
             allFloorplanUrls,
             downloadedCount,
             "", // N15: Omit bulky raw description in rank list; loaded on-demand via GET /api/properties/{id}

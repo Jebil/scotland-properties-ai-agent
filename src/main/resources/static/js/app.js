@@ -1796,17 +1796,10 @@ window.propertyAgentApp = function propertyAgentApp() {
                     ? validPhotos[0]
                     : (this.isRealMediaUrl(prop.thumbnailUrl) ? prop.thumbnailUrl : this.placeholderImageUrl);
             }
-            if (!prop._detailLoaded && (!prop.rawDescription || !prop.llmResponseLog)) {
+            if (!prop._detailLoaded) {
                 this.modalDetailLoading = true;
                 try {
-                    const detail = await Api.getPropertyDetail(listingId);
-                    prop.rawDescription = detail.rawDescription || '';
-                    prop.llmResponseLog = detail.llmResponseLog || '';
-                    prop._detailLoaded = true;
-                    if (this.selectedProperty && this.selectedProperty.listingId === listingId) {
-                        this.selectedProperty.rawDescription = prop.rawDescription;
-                        this.selectedProperty.llmResponseLog = prop.llmResponseLog;
-                    }
+                    await this.ensurePropertyDetailLoaded(prop);
                 } catch (e) {
                     if (this.selectedProperty && this.selectedProperty.listingId === listingId) {
                         this.modalDetailError = 'Could not load full description: ' + (e.message || 'request failed');
@@ -1818,6 +1811,58 @@ window.propertyAgentApp = function propertyAgentApp() {
                     }
                 }
             }
+        },
+
+        parseDetailImageUrls(detail) {
+            if (!detail) return [];
+            let raw = null;
+            if (Array.isArray(detail.allImageUrls) && detail.allImageUrls.length > 0) {
+                raw = detail.allImageUrls;
+            } else if (typeof detail.allImagesJson === 'string' && detail.allImagesJson.trim() !== '') {
+                try {
+                    const parsed = JSON.parse(detail.allImagesJson);
+                    if (Array.isArray(parsed)) raw = parsed;
+                } catch (e) {
+                    raw = null;
+                }
+            }
+            if (!Array.isArray(raw)) return [];
+            return raw.filter(u => this.isRealMediaUrl(u));
+        },
+
+        async ensurePropertyDetailLoaded(prop) {
+            if (!prop || !prop.listingId || prop._detailLoaded) {
+                return prop;
+            }
+            if (prop._detailPromise) {
+                return prop._detailPromise;
+            }
+            const listingId = prop.listingId;
+            prop._detailPromise = (async () => {
+                try {
+                    const detail = await Api.getPropertyDetail(listingId);
+                    prop.rawDescription = detail.rawDescription || '';
+                    prop.llmResponseLog = detail.llmResponseLog || '';
+                    const parsedImages = this.parseDetailImageUrls(detail);
+                    if (parsedImages.length > 0) {
+                        prop.allImageUrls = parsedImages;
+                        prop._cardPhotosCache = null;
+                    }
+                    prop._detailLoaded = true;
+                    if (this.selectedProperty && this.selectedProperty.listingId === listingId) {
+                        this.selectedProperty.rawDescription = prop.rawDescription;
+                        this.selectedProperty.llmResponseLog = prop.llmResponseLog;
+                        if (parsedImages.length > 0) {
+                            this.selectedProperty.allImageUrls = parsedImages;
+                            this._modalPhotosCache = null;
+                        }
+                    }
+                    return prop;
+                } finally {
+                    prop._detailPromise = null;
+                }
+            })();
+            return prop._detailPromise;
         },
 
         isRealMediaUrl(url) {
@@ -3185,6 +3230,9 @@ window.propertyAgentApp = function propertyAgentApp() {
                     if (idx > 0) {
                         this.dismissSwipeHint();
                     }
+                    if (!prop._detailLoaded && idx >= total - 1) {
+                        void this.ensurePropertyDetailLoaded(prop).catch(() => {});
+                    }
                 }
             });
         },
@@ -3199,6 +3247,9 @@ window.propertyAgentApp = function propertyAgentApp() {
             const next = (cur + delta + photos.length) % photos.length;
             this.cardPhotoIndexById = { ...this.cardPhotoIndexById, [prop.listingId]: next };
             this.dismissSwipeHint();
+            if (!prop._detailLoaded && next >= photos.length - 1) {
+                void this.ensurePropertyDetailLoaded(prop).catch(() => {});
+            }
             track.scrollTo({ left: next * track.clientWidth, behavior: 'smooth' });
         },
 

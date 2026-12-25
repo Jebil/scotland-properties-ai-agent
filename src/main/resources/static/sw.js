@@ -1,4 +1,4 @@
-const CACHE_NAME = 'scotland-properties-shell-v14';
+const CACHE_NAME = 'scotland-properties-shell-v15';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -12,7 +12,7 @@ const SHELL_ASSETS = [
   '/js/map.js?v=10',
   '/js/workflow.js?v=10',
   '/js/chat.js?v=10',
-  '/js/app.js?v=10',
+  '/js/app.js?v=11',
   '/manifest.json',
   '/img/icon.svg',
   '/img/icon-192.png',

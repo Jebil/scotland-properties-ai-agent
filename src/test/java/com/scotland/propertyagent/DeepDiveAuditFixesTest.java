@@ -2,11 +2,15 @@ package com.scotland.propertyagent;
 
 import com.scotland.propertyagent.entity.IndexedPropertyEntity;
 import com.scotland.propertyagent.entity.ScrapeJobRequestEntity;
+import com.scotland.propertyagent.model.ExtractedPropertyMetadata;
+import com.scotland.propertyagent.model.RankedPropertyResponse;
 import com.scotland.propertyagent.model.SchoolAndAreaProfile;
+import com.scotland.propertyagent.model.SearchFilterRequest;
 import com.scotland.propertyagent.model.StationProfile;
 import com.scotland.propertyagent.repository.ScrapeJobRequestRepository;
 import com.scotland.propertyagent.security.LocalSessionAuthService;
 import com.scotland.propertyagent.service.app.OsmOverpassTransitClient;
+import com.scotland.propertyagent.service.app.PropertyScoringEngine;
 import com.scotland.propertyagent.service.app.ReadOnlySqlExecutor;
 import com.scotland.propertyagent.service.app.ScotlandSchoolAndAreaService;
 import com.scotland.propertyagent.service.app.StationCommuteService;
@@ -163,5 +167,53 @@ class DeepDiveAuditFixesTest {
         assertTrue(ediEval.distanceFromTargetMiles() > 20.0);
         assertEquals(0, ediEval.doorToTargetMins());
         assertEquals(0, ediEval.inVehicleMins());
+    }
+
+    @Test
+    void rankCapsAllImageUrlsToPreviewCountAndWithAllImageUrlsRestoresFullGallery() throws Exception {
+        PropertyScoringEngine engine = new PropertyScoringEngine(om, null);
+        StationCommuteService stationService = new StationCommuteService(new OsmOverpassTransitClient(om), om);
+        StationProfile station = stationService.resolveStation("Glasgow Central");
+
+        List<String> tenPhotos = java.util.stream.IntStream.rangeClosed(1, 10)
+            .mapToObj(i -> "/property-media/RM-IMG-CAP/photo_" + i + ".jpg")
+            .toList();
+
+        IndexedPropertyEntity entity = new IndexedPropertyEntity();
+        entity.setListingId("RM-IMG-CAP");
+        entity.setTitle("4 Bed Detached");
+        entity.setAddress("10 Test Road, Glasgow, G1 1AA");
+        entity.setPropertyType("Detached");
+        entity.setPriceGbp(350_000);
+        entity.setBedrooms(4);
+        entity.setThumbnailUrl(tenPhotos.get(0));
+        entity.setAllImagesJson(om.writeValueAsString(tenPhotos));
+        entity.setDownloadedImageCount(10);
+        entity.setNearestStationName("Glasgow Central");
+        entity.setLatitude(55.860);
+        entity.setLongitude(-4.258);
+
+        ExtractedPropertyMetadata meta = new ExtractedPropertyMetadata(
+            false, false, 1, "Rear", false, "None", "Separate", false,
+            false, false, "None", false, "Unknown", 1, "Good", "C", "Gas",
+            List.of(), null, null, null, false, false, false, ""
+        );
+        SearchFilterRequest filter = new SearchFilterRequest(
+            "Glasgow Central", 15.0, List.of(), List.of("Train"),
+            0, 0, 0, 60, false, false, List.of(), "all", true
+        );
+        StationCommuteService.TransitEvaluation transit = stationService.evaluateRuralFastPath(
+            entity, station, "Glasgow Central", stationService.resolveCenterCoordinates("Glasgow Central")
+        );
+
+        RankedPropertyResponse ranked = engine.evaluateAndScoreProperty(entity, meta, station, transit, filter);
+        assertEquals(PropertyScoringEngine.MAX_RANK_CARD_IMAGES, ranked.allImageUrls().size());
+        assertEquals(tenPhotos.subList(0, PropertyScoringEngine.MAX_RANK_CARD_IMAGES), ranked.allImageUrls());
+        assertEquals(10, ranked.downloadedImageCount());
+        assertEquals(tenPhotos.get(0), ranked.thumbnailUrl());
+
+        RankedPropertyResponse restored = ranked.withAllImageUrls(tenPhotos);
+        assertEquals(10, restored.allImageUrls().size());
+        assertEquals(tenPhotos, restored.allImageUrls());
     }
 }

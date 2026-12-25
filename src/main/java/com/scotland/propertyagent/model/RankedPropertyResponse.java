@@ -277,4 +277,21 @@ public record RankedPropertyResponse(
             searchMode, ruralScore, estimatedPlotAcres, landSizeCategory, settingPrivacy, gatedProperty
         );
     }
+
+    public RankedPropertyResponse withAllImageUrls(List<String> images) {
+        return new RankedPropertyResponse(
+            listingId, title, address, propertyType, priceGbp, previousPriceGbp, priceDropGbp,
+            priceQualifier, bedrooms, rightmoveUrl, thumbnailUrl, floorplanUrl,
+            images != null ? List.copyOf(images) : List.of(),
+            allFloorplanUrls, downloadedImageCount, rawDescription,
+            nearestStationName, distanceToStationMiles, stationProfile, estimatedDoorToCentralMins,
+            targetDestination, distanceFromTargetMiles, bestTransitMode, transitStopName, inVehicleMins,
+            doorToTargetMins, servicesPerHourPeak, frequencyLabel, transitRouteSummary,
+            alternativeTransitSummary, metadata, llmResponseLog,
+            overallScore, commuteScore, layoutScore, valueScore, matchedCriteria, compromisedCriteria,
+            aiFamilyVerdict, latitude, longitude, costBreakdown, schoolAndArea, secondCommute, workflow,
+            priceHistory != null ? priceHistory : List.of(),
+            searchMode, ruralScore, estimatedPlotAcres, landSizeCategory, settingPrivacy, gatedProperty
+        );
+    }
 }

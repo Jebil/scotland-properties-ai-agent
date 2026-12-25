@@ -48,6 +48,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.context.request.async.AsyncRequestTimeoutException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.File;
@@ -940,8 +941,28 @@ public class PropertyAgentController {
             : List.of();
         return ResponseEntity.ok(
             ranked.withDetailTexts(entity.getRawDescription(), entity.getLlmResponseLog())
+                  .withAllImageUrls(parseFullImageUrls(entity))
                   .withPriceHistory(history)
         );
+    }
+
+    private List<String> parseFullImageUrls(IndexedPropertyEntity entity) {
+        if (entity == null) {
+            return List.of();
+        }
+        String json = entity.getAllImagesJson();
+        if (json != null && !json.isBlank()) {
+            try {
+                List<String> parsed = objectMapper.readValue(json, new TypeReference<List<String>>() {});
+                if (parsed != null && !parsed.isEmpty()) {
+                    return List.copyOf(parsed);
+                }
+            } catch (Exception e) {
+                log.debug("Failed parsing allImagesJson for {}: {}", entity.getListingId(), e.getMessage());
+            }
+        }
+        String thumb = entity.getThumbnailUrl();
+        return (thumb != null && !thumb.isBlank()) ? List.of(thumb) : List.of();
     }
 
     /**
@@ -1490,7 +1511,8 @@ public class PropertyAgentController {
         for (RankedPropertyResponse r : evaluated) {
             IndexedPropertyEntity entity = byId.get(r.listingId());
             if (entity != null) {
-                enriched.add(r.withDetailTexts(entity.getRawDescription(), entity.getLlmResponseLog()));
+                enriched.add(r.withDetailTexts(entity.getRawDescription(), entity.getLlmResponseLog())
+                    .withAllImageUrls(parseFullImageUrls(entity)));
             } else {
                 enriched.add(r);
             }
