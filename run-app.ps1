@@ -133,11 +133,13 @@ if ($PublicTunnel) {
         if ([string]::IsNullOrWhiteSpace($env:CF_ACCESS_TEAM_DOMAIN)) {
             Write-Host "[X] Cloudflare Zero Trust Access is enabled, but cf.access.team-domain is empty!" -ForegroundColor Red
             Write-Host "    Set cf.access.team-domain=<your-team>.cloudflareaccess.com in cloudflare-tunnel.local.properties" -ForegroundColor Red
+            Read-Host "Press Enter to exit..."
             exit 1
         }
         if ([string]::IsNullOrWhiteSpace($env:CF_ACCESS_AUD)) {
             Write-Host "[X] Cloudflare Zero Trust Access is enabled, but cf.access.aud is empty!" -ForegroundColor Red
             Write-Host "    Set cf.access.aud=<64-char-AUD-tag> in cloudflare-tunnel.local.properties" -ForegroundColor Red
+            Read-Host "Press Enter to exit..."
             exit 1
         }
         if ([string]::IsNullOrWhiteSpace($env:ADMIN_EMAILS)) {
@@ -156,6 +158,7 @@ if ($PublicTunnel) {
             Write-Host "[X] Refusing to start public tunnel with empty or default passcode '2026'!" -ForegroundColor Red
             Write-Host "    Set a strong local.admin.password in cloudflare-tunnel.local.properties or `$env:LOCAL_ADMIN_PASSWORD," -ForegroundColor Red
             Write-Host "    or enable Cloudflare Zero Trust Access (cf.access.enabled=true)." -ForegroundColor Red
+            Read-Host "Press Enter to exit..."
             exit 1
         }
     }
